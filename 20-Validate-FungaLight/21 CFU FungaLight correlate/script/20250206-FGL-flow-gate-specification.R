@@ -18,6 +18,12 @@ polygon <- matrix(c(1e5, 1e5, 1e6, 1e6,
                     60, 105, 135,60), ncol = 2)
 colnames(polygon) <- c("FSC.H", "FSC.W")
 singlet.gate <- polygonGate(filterId = "singlet", .gate = polygon)
+# unstained gate
+polygon <- matrix(c(0, 0,    10^2.2, 10^2.2, # BL1.H, green
+                    0, 10^2.2, 10^2.2, 0),   # BL3.H, red
+                  ncol = 2)
+colnames(polygon) <- c("BL1.H", "BL3.H")
+unstained.gate <- polygonGate(filterId = "unstained", .gate = polygon)
 
 # -----------------------------
 # C. glabrata specific gates
