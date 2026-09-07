@@ -1,0 +1,196 @@
+---
+title: "20260801-cfu-vs-PI-validate"
+author: Bin He
+date: "2026-08-02 (updated `r Sys.time()`)"
+format: 
+  html:
+    toc: true
+    code-fold: true
+---
+
+```{r setup}
+#| message: false
+require(tidyverse)
+require(cowplot)
+require(ggtext)
+require(here)
+```
+
+specify the theme for plotting
+```{r}
+old <- theme_set(theme_minimal(base_size = 14) + panel_border(color = "gray20"))
+```
+
+use the `here` package to manage the working directory
+```{r}
+i_am("analysis/20260801-cfu-vs-PI-validate.qmd")
+```
+# Background & Goal
+Hanxi's results showed that CFU and PI based viability estimates are wildly different. Reviewers asked how the two methods can differ so much. To verify the results, I repeated the experiment myself. I skipped the 10 mM H2O2 treatment but included the 1M as a lethal dose control. 
+
+# Import data
+The results in this analysis were from experiments done between 2026-07-07 to 2026-07-15.
+
+## CFU
+Here are the raw cfu data
+```{r}
+cfu_raw <- read_tsv(here("input", "20260707-0715-log-h2o2-Cg-CFU-raw.tsv"),
+                    col_types = cols(), comment = "#")
+```
+
+Calculate the CFU
+```{r}
+cfu_calc <- cfu_raw %>% 
+  select(
+    Date, ID, Treatment = H2O2_mM, Group, Dilution, Plated_mL, Raw_count = Total
+  ) %>% 
+  mutate(
+    Date = ymd(Date),
+    Treatment = fct_inseq(as.character(Treatment)),
+    # note that in my experiment I don't always plate 100 uL. so, we need to account for the plated volume
+    CFU = Dilution * Raw_count / Plated_mL
+  ) %>% 
+  # group by Date to calculate the ratio of MO to MM
+  group_by(Date) %>% 
+  mutate(
+    # p_live is the ratio of the post-treatment CFU to the CFU of the mock-treated control.
+    p_live = CFU / mean(CFU[Group == "Mock"]),
+    # p_live_pre is the ratio of the post-treatment CFU to the pre-treatment CFU
+    p_live_pre = CFU / mean(CFU[Group == "Pre"]),
+    CFU = num(CFU, notation = "sci")
+  ) %>% 
+  # remove the Pre group; we don't need it for the analysis
+  dplyr::filter(Group != "Pre")
+
+# export the data for paper
+write_tsv(cfu_calc, file = here("output", "20260707-log-h2o2-cfu-estimate.tsv"))
+```
+
+## %PI positive
+This file records the percent PI positive stats from flow runs dated 2026-07-07 to 2026-07-15 initial gating and counting stats were performed in the Attune software, exported and edited to add meta info in google spreadsheet. here is a downloaded copy.
+
+The original google spreadsheet can be found at <https://docs.google.com/spreadsheets/d/e/2PACX-1vRTKmLdQ52aoZbxYrmoikXcBoBBhXtYNt2ZqeRjhDlZy-XnbsHrtlVFFGHN1jzNF0fKz6ujHgXhOHT5/pubhtml?gid=1570067616&single=true>
+
+```{r}
+dye_based <- read_tsv(here("input", "20260707-0715-log-h2o2-Cg-PI-flow-stats.tsv"),
+                      col_types = cols(), comment = "#") %>% 
+  mutate(
+    Date = ymd(Date),
+    Treatment = fct_inseq(as.character(Treatment)),
+    # p_live is the ratio of the post-treatment CFU to the CFU of the mock-treated control.
+    p_live = 1 - p_dead
+  )
+```
+
+## Combine CFU and dye
+```{r}
+cfu_dye <- bind_rows(
+  # pivot CFU data to separate the p_live and p_live_pre
+  select(cfu_calc, Date, ID, Treatment, Group, starts_with("p_")) %>%
+    # remove the 0.1 M + 4h SC group; we won't test the recovery here
+    dplyr::filter(Group != "0.1 M + 4h SC") %>%
+    pivot_longer(cols = starts_with("p_"), 
+                 names_to = "Method", values_to = "p_live") %>%
+    mutate(
+      Method = factor(Method, levels = c("p_live", "p_live_pre"),
+                      labels = c("CFU_mock", "CFU_pre"))
+    ),
+  # the dye based data
+  select(dye_based, ID, Date, Treatment, Group = Recovery, Method = Dye, p_live) %>% 
+    # remove the 0.1 M + 4h SC group; we won't test the recovery here
+    dplyr::filter(Group == "0h") %>%
+    mutate(
+      Method = factor(Method, levels = c("CFU", "CFU_pre", "PI"),
+                      labels = c("CFU", "CFU_pre", "PI")),
+      Treatment = fct_inorder(Treatment)
+    )
+)
+```
+
+# Plotting the results
+Compare the two methods
+```{r}
+cfu_dye %>% 
+  group_by(Treatment, Method) %>%
+  summarise(mean = round(mean(p_live), 3), .groups = "drop") %>% 
+  pivot_wider(names_from = Method, values_from = mean)
+  
+```
+
+```{r}
+method_levels = c(
+  "CFU_mock" = "Sm",
+  "CFU_pre" = "S0", 
+  "PI" = "%PI-"
+)
+
+p1 <- cfu_dye %>% 
+  dplyr::filter(Treatment == "100") %>% 
+  ggplot(aes(x = Method, y = p_live)) +
+  geom_bar(stat = "summary", fun = "mean", fill = "gray70", width = 0.7) +
+  geom_point(aes(shape = factor(ID)), size = 1.5) + 
+  scale_shape_manual(values = 4:6, guide = "none") +
+  scale_y_continuous(labels = scales::percent, 
+                     limits = c(NA, 1), breaks = seq(0,1,0.2)) +
+  scale_x_discrete(labels = method_levels) +
+  #coord_flip() + 
+  labs(x = NULL, y = "% viable / live") +
+  facet_wrap(~Date, nrow = 1) +
+  theme(strip.background = element_blank(),
+        axis.text.x = element_markdown(),
+        panel.spacing = unit(1, "lines"))
+
+```
+Compare this with Hanxi's results
+```{r}
+ht_cfu <- read_tsv(here("output", "20260619-log-h2o2-cfu-estimate.tsv"),
+                   col_types = "Dcciiidd")# %>% 
+ht_dye <- read_tsv(here("output", "20260619-log-h2o2-fgl-estimate.tsv"),
+                   col_types = "cccidddd") |> mutate(Date = mdy(Date))
+ht_plot <- bind_rows(
+  dplyr::filter(ht_cfu, Treatment == "100") |>
+    select(Date, p_live, p_live_corr) %>%
+    pivot_longer(cols = starts_with("p_"), 
+                 names_to = "Method", values_to = "p_live"),
+  dplyr::filter(ht_dye, Treatment == "100") |>
+    select(Date, Method = Dye, p_live)
+) %>%
+  mutate(
+    Method = factor(Method, levels = c("p_live", "p_live_corr", "Both", "PI"),
+                    labels = c("CFU_mock", "CFU_pre", "SYTO 9/PI", "PI"))
+  )
+```
+
+```{r}
+method_levels = c(
+  "CFU_mock" = "Sm",
+  "CFU_pre" = "'S0'", 
+  "SYTO 9/PI" = "FGL",
+  "PI" = "%PI-"
+)
+p2 <- ht_plot %>% 
+  ggplot(aes(x = Method, y = p_live)) +
+  geom_bar(stat = "summary", fun = "mean", fill = "gray70", width = 0.7) +
+  geom_point(aes(shape = factor(Date)), size = 1.5) + 
+  scale_shape_manual(values = 4:6, guide = "none") +
+  scale_y_continuous(labels = scales::percent, 
+                     limits = c(NA, 1), breaks = seq(0,1,0.2)) +
+  scale_x_discrete(labels = method_levels) +
+  labs(x = NULL, y = "% viable / live") +
+  facet_wrap(~ "2024.02 Hanxi") +
+  theme(strip.background = element_blank(),
+        axis.text.y = element_blank(),
+        axis.title.y = element_blank())
+```
+
+```{r}
+plot_grid(p1, p2, nrow = 1, rel_widths = c(5, 2), 
+          axis = "bt", align = "h")
+ggsave(here("output", "20260802-cfu-vs-PI-validate.png"), width = 6, height = 3)
+```
+
+::: {.callout-tip}
+## Conclusion
+- In Hanxi's experiment, the 100 mM H~2~O~2~ treatment seems to result in less severe damage than my latest test. In particular, my experiments on 7/7 and 7/8 both resulted in ~2% S~m~, while in Hanxi's data, the S~m~ was ~10%. This figure is closer to my 7/15 experiment.
+- Despite that difference, the conclusion is clear: %PI- is always much higher than the CFU-based viability estimates
+:::

@@ -434,6 +434,15 @@ cfu_dye <- bind_rows(
 ## Plotting the results
 Compare the three methods
 ```{r}
+cfu_dye %>% 
+  dplyr::filter(Treatment != "5C", Method != "CFU_pre") %>% 
+  group_by(Treatment, Method) %>%
+  summarise(mean = round(mean(p_live), 3), .groups = "drop") %>% 
+  pivot_wider(names_from = Method, values_from = mean)
+  
+```
+
+```{r}
 h2o2.levels <- c("0" = "0", "10" = "10", "100" = "100", "1000" = "1K")
 p <- cfu_dye %>% 
   dplyr::filter(Treatment != "5C", Method != "CFU_pre") %>% 
