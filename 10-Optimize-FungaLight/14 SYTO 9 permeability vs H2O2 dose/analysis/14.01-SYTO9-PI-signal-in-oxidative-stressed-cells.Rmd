@@ -36,7 +36,9 @@ i_am("analysis/14.01-SYTO9-PI-signal-in-oxidative-stressed-cells.Rmd")
 # Goal
 We observed an intermediate high-green high-red population most prominent in the 100 mM treated cells. This is different from what's shown in the FungaLight manual. We hypothesize that the high-green high-red popuplation are damaged cells that are more permeable to SYTO9 but not yet permeable to PI. 
 
-![](../../../10-Optimize-FungaLight/11 Initial observation/output/fig1-staining-consistency-20240911.png)
+The following plot was generated using data from the `21-CFU FungaLight correlate` folder. See `21 CFU FungaLight correlate/analysis/20260912-log-h2o2-cfu-vs-dye.qmd` for details.
+
+![](../input/20260907-intermediate-population-example.png)
 **Note the high green high red population in the 100 mM H2O2 treated _C. glabrata_ cells **
 
 **Our first goal** is to test this hypothesis by quantifying SYTO9 and PI staining signals in samples treated with increasing concentrations of hydrogen peroxide. To distinguish the signals in the red channel between SYTO9 and PI, we apply the two dyes separately.
@@ -231,7 +233,7 @@ p1 <- ggcyto(gs[select], subset = "singlet",
             aes(x = BL1.H, y = BL3.H)) + 
   geom_hex(bins = 128) + 
   geom_gate(PI.gate) + 
-  geom_stats(digits = 1, adjust = c(1.5, 0.3)) +
+  geom_stats(location = "gate", digits = 1, adjust = c(10, 0.6), size = 4) +
   facet_wrap(~Treatment, nrow = 1) +
   p.common +
   theme(strip.text = element_blank()) + scPars
@@ -241,9 +243,9 @@ select <- with(pData(gs),
                Date == "2023-11-20" &  Dilution == "1000" & Dye == "SYTO9")
 p2 <- ggcyto(gs[select], subset = "singlet",
             aes(x = BL1.H, y = BL3.H)) + 
-  geom_hex(bins = 128) + 
+  geom_hex(bins = 64) + 
   geom_gate(SYTO9.gate) +
-  geom_stats(digits = 2, adjust = c(0.1, 1.2)) +
+  geom_stats(location = "gate", digits = 1, adjust = c(0.01, 1.2), size = 4) +
   facet_wrap(~Treatment, nrow = 1) +
   p.common + 
   theme(strip.text = element_blank()) + scPars
@@ -252,7 +254,7 @@ plot_grid(as.ggplot(p2), as.ggplot(p1), nrow = 2, align = "h")
 
 save the plot
 ```{r}
-ggsave(here("output", "20250105-fig3a-PI-pos-intermediate-pop.png"),
+ggsave(here("output", "20260908-fig3a-PI-pos-intermediate-pop.png"),
        width = 6, height = 3.5)
 ```
 

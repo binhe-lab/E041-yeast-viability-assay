@@ -1,0 +1,696 @@
+---
+title: "Compare CFU and FungaLight for log dilution of H2O2"
+author:
+  - Hanxi Tang
+  - Bin He
+date: 2024-03-22
+date-modified: today
+format:
+  html:
+    toc: true
+    toc-depth: 4
+    code-fold: true
+    embed-resources: true
+---
+
+```{r setup, message=FALSE}
+require(tidyverse)
+require(flowCore)
+require(flowClust)
+require(openCyto)
+require(ggcyto)
+require(cowplot)
+require(here)
+```
+
+specify the theme for plotting
+```{r}
+old <- theme_set(theme_minimal(base_size = 14) + panel_border(color = "gray20"))
+```
+
+use the `here` package to manage the working directory
+```{r}
+i_am("analysis/20260912-log-h2o2-cfu-vs-dye.qmd")
+```
+
+# Background & Goal
+Having optimized the SYTO 9/PI assay conditions, we would like to compare its estimates to those by CFU and PI alone, two commonly used methods in the literature.
+
+The experiments for _C. glabrata_ were conducted on 2024.02.14-17. Post-treatment cells were stained with PI or PI+SYTO9, and run through flow cytometry. The same sample was also plated for CFU.
+
+A similar experiment was done for _S. cerevisiae_ on 2024.02.25-28.
+
+# Import data
+> FCS files are stored in rdss/Users/Hanxi/flow cytometry under the above dates. They are copied to this repository under the same names.
+
+_note_: samples are labeled by the H2O2 doses they were treated with. an exception is "5C", which refers to samples taken prior to the treatment and stored in the fridge at 5 Celsius until treated samples are ready for flow cytometer. this was done as a control experiment. ask Hanxi about the specific rationale. 
+
+```{r}
+# use relative path to make it easier for collaboration
+data.path = here("input", "20240214-17 Log H2O2 correlation Cg")
+dat0 <- read.flowSet(path = data.path, pattern = "*.fcs",
+                     transformation = FALSE,  # the original values are already linearized. 
+                     emptyValue = FALSE,  alter.names = TRUE,   # change parameter names to R format
+                     column.pattern = ".H|FSC|SSC") # only load the height variables for the fluorescent parameters
+```
+
+Simplify the sample names
+
+```{r}
+oriNames <- sampleNames(dat0)
+tmp <- str_split(oriNames, pattern = "[ _]+", simplify = TRUE)[,c(1, 6, 7)]
+colnames(tmp) <- c("Date", "Treatment", "Dye")
+#treatment.levels <- c("mock", "5C", "10", "100", "1000")
+sample <- data.frame(tmp) %>% 
+  mutate(
+    Dye = ifelse(Dye == "p.fcs", "PI", ifelse(Dye == "b.fcs", "Both", Dye)), 
+    Treatment = fct_inorder(Treatment),
+    name = paste(Date, paste0(Treatment, 
+                              ifelse(Treatment == "5C", "", "mM")), 
+                 Dye, sep = "_")
+  )
+rownames(sample) <- oriNames
+dat <- dat0 # make a copy
+pData(dat) <- sample
+write_tsv(pData(dat), file = here("input", "20240214-log-h2o2-cg-sample.tsv"))
+```
+
+
+# Gatting strategies
+Load all gates from specification file
+```{r}
+source(here("script", "20250206-FGL-flow-gate-specification.R"))
+# below were the content initially used to populate the specification file above
+## outlier gate
+#outlier.gate <- rectangleGate(filterId = "-outlier", "FSC.H" = c(1.2e5, 1e6), "SSC.H" = c(1e2, 1e6))
+## single cell gate
+#polygon <- matrix(c(1e5, 1e5, 1e6, 1e6, 
+#                    60, 105, 135,60), ncol = 2)
+#colnames(polygon) <- c("FSC.H", "FSC.W")
+#singlet.gate <- polygonGate(filterId = "singlet", .gate = polygon)
+## live cell gate
+#polygon <- matrix(c(0, 5*10^3, 5*10^3, 0, # BL1.H, green
+#                    10^2.2, 10^2.2, 0, 0),# BL3.H, red
+#                  ncol = 2)
+#colnames(polygon) <- c("BL1.H", "BL3.H")
+#live.gate <- polygonGate(filterId = "live", .gate = polygon)
+## intermediate gate
+#polygon <- matrix(c(10^3, 10^5.5, 10^5.5,   # BL1.H, green
+#                    10^2.2, 10^2.2, 10^4.5),# BL3.H, red
+#                  ncol = 2)
+#colnames(polygon) <- c("BL1.H", "BL3.H")
+#inter.gate <- polygonGate(filterId = "inter", .gate = polygon)
+```
+
+::: {.panel-tabset}
+
+## Gating for singlets
+>The following gaphing steps are used to gate singlets by FSC and SSC values. Only singlets are included in analysis.
+>Gate for outlier 
+
+```{r}
+#outlier.gate <- rectangleGate(filterId = "-outlier", "FSC.H" = c(1.2e5, 1e6), "SSC.H" = c(1e2, 1e6))
+ggcyto(dat[1], aes(x = FSC.H, y = SSC.H), subset = "root") +
+  geom_hex(bins = 64) + geom_gate(outlier.gate) + facet_wrap(~name, ncol = 2) + ggcyto_par_set(limits = "instrument")
+```
+Add gate to GS
+```{r}
+gs <- GatingSet(dat) # create a GatingSet
+# rename the samples
+sampleNames(gs) <- pData(gs)$name
+# repair the Date column in pData
+pData(gs)$Date = paste0("0", pData(gs)$Date)
+# add the outlier gate
+gs_pop_add(gs, outlier.gate, parent = "root")
+recompute(gs)
+```
+
+> Gate for singlets
+
+```{r}
+scPars <- ggcyto_par_set(limits = list(x = c(0,1e6), y = c(30,300)))
+ex <- Subset(dat[[1]], outlier.gate)
+#polygon <- matrix(c(1e5, 1e5, 1e6, 1e6, 
+#                    60, 105, 135,60), ncol = 2)
+#colnames(polygon) <- c("FSC.H", "FSC.W")
+#singlet.gate <- polygonGate(filterId = "singlet", .gate = polygon)
+ggcyto(ex, aes(x = FSC.H, y = FSC.W)) + geom_hex(bins = 128) + geom_gate(singlet.gate) + geom_stats() + scPars
+```
+
+
+Add this gate to the gatingSet
+```{r}
+gs_pop_add(gs, singlet.gate, parent = "-outlier", name = "singlet")
+recompute(gs)
+```
+
+## Gate for live cells
+This is the live population with red fluorescence below 10^2.2
+
+> <span style="color:red">Caveat: we counted unstained events for SYTO 9/PI as live</span>
+
+> **Main takeaway**
+>
+> 1. From 10mM to 1M treated samples, %live decreases and the change is much more obvious in the dual stain (PI first or simultaneous) than PI alone
+>
+> 2. The mock treated sample has a visible high red high green (not as high and prominent as the 100 mM treated) than 10 mM treated. It doesn't follow the trend above.
+
+```{r}
+scPars <- ggcyto_par_set(limits = list(x = c(0,10^5.5), y = c(0,10^5.5)))
+#polygon <- matrix(c(0, 5*10^3, 5*10^3, 0, # BL1.H, green
+#                    10^2.2, 10^2.2, 0, 0),# BL3.H, red
+#                  ncol = 2)
+#colnames(polygon) <- c("BL1.H", "BL3.H")
+#live.gate <- polygonGate(filterId = "live", .gate = polygon)
+p.axis <- list(
+  scale_x_logicle(breaks = 10^c(2,3,4,5)),
+  scale_y_logicle(breaks = 10^c(2,3,4,5)),
+  theme(
+    strip.text = element_text(size = rel(1.1), face = 2)
+  )
+)
+for(date in c("021424", "021624", "021724")){
+  p <- ggcyto(gs[pData(gs)$Date == date], aes(x = BL1.H, y = BL3.H), subset = "singlet") + 
+    geom_hex(bins = 128) + 
+    geom_gate(live.gate) + 
+    geom_stats(location = "data", adjust = c(0.005, 0.8), digits = 1) + 
+    labs(title = paste0("Date: ", date)) +
+    facet_grid(Dye ~ Treatment) +# scPars +
+    p.axis
+  plot(p)
+}
+```
+
+Add this gate to the gatingSet
+
+```{r}
+gs_pop_add(gs, live.gate, parent = "singlet", name = "live")
+recompute(gs)
+```
+
+## Gate for the intermediate/damaged population with high SYTO 9
+This is the intermediate population with high Red and Green. We hypothesize that they represent oxidatively damaged cells with partially compromised plasma membranes, resulting in more SYTO9 accumulation but not a significant increase in PI.
+
+> <span style="color:red">Important: I changed the bottom boundary from 10^2.2 to 10^2.3, and the left boundary from 10^3 to 2*10^3</span>
+
+> **Main takeaway**
+>
+> 1. Different from the %live gate, the intermediate population is most obvious in the 
+> 100 mM treated sample, and absent in both the 10 mM and 1M treated ones. This suggests
+> that this population could be useful for distinguishing stress levels below the lethal concentration
+> but above the tolerance levels of the species - in this case, < 1M and > 10 mM.
+>
+> 2. The mock treated sample showed an intermediate population. Was unexpected.
+
+```{r}
+#polygon <- matrix(c(10^5, 1*10^3, 10^5,
+#                    10^2.2, 10^2.2, 10^4), ncol = 2)
+#polygon <- matrix(c(10^3, 10^5.5, 10^5.5,   # BL1.H, green
+#                    10^2.2, 10^2.2, 10^4.5),# BL3.H, red
+#                  ncol = 2)
+#colnames(polygon) <- c("BL1.H", "BL3.H")
+#inter.gate <- polygonGate(filterId = "inter", .gate = polygon)
+for(date in c("021424", "021624", "021724")){
+  p <- ggcyto(gs[pData(gs)$Date == date], aes(x = BL1.H, y = BL3.H),
+              subset = "singlet") + 
+    geom_hex(bins = 128) + 
+    geom_gate(inter.gate) + 
+    geom_stats(location = "data",  adjust = c(0.05, 5), digits = 3) + 
+    labs(title = paste0("Date: ", date)) +
+    facet_grid(Dye ~ Treatment) + scPars + 
+    p.axis
+  plot(p)
+}
+```
+
+```{r}
+gs_pop_add(gs, inter.gate, parent = "singlet", name = "intermediate")
+recompute(gs)
+```
+## Gate for unstained events
+This is the live population with both green and red fluorescence below 10^2. At the moment, we are not using this gate for analysis, but it could be useful for checking the staining quality and consistency across samples. We will add it to the gatingSet for now and decide later whether to include it in the final analysis.
+```{r}
+for(date in c("021424", "021624", "021724")){
+  p <- ggcyto(gs[pData(gs)$Date == date], aes(x = BL1.H, y = BL3.H), subset = "singlet") + 
+    geom_hex(bins = 128) + 
+    geom_gate(unstained.gate) + 
+    geom_stats(location = "data", adjust = c(0.005, 0.8), digits = 1) + 
+    labs(title = paste0("Date: ", date)) +
+    facet_grid(Dye ~ Treatment) +# scPars +
+    p.axis
+  plot(p)
+}
+```
+```{r}
+gs_pop_add(gs, unstained.gate, parent = "singlet", name = "unstained")
+recompute(gs)
+```
+
+:::
+
+## Example plot of the gating strategy
+It's recommended by many journals to show an example of the gating strategy. This is especially important and useful in this case. We will separately illustrate the gating for the PI-alone and SYTO 9/PI
+
+```{r}
+scPars <- ggcyto_par_set(limits = list(x = c(0,10^5.5), y = c(0,10^5)))
+# sample #6 is 100 mM treated, PI stained cell
+p.exp_PI <- ggcyto(gs[[26]], aes(x = BL1.H, y = BL3.H), subset = "singlet") + 
+  geom_hex(bins = 64) + 
+  geom_gate(live.gate, colour = "gray20") + 
+  labs(title = NULL, x = NULL, y = NULL) +
+  facet_wrap(~Dye) +
+  p.axis + scPars
+
+# sample #5 is 100 mM treated, both SYTO9+PI stained cell
+p.exp_FGL <- ggcyto(gs[[25]], aes(x = BL1.H, y = BL3.H), subset = "singlet") + 
+  geom_hex(bins = 64) + 
+  geom_gate(live.gate, colour = "gray20") + 
+  geom_gate(inter.gate, colour = "steelblue3") + 
+  labs(title = NULL, x = NULL, y = NULL) +
+  facet_wrap(~Dye, labeller = labeller(Dye = c("Both" = "SYTO 9/PI"))) +
+  p.axis + scPars
+
+plot_grid(as.ggplot(p.exp_PI), as.ggplot(p.exp_FGL))
+
+p.exp <- plot_grid(
+  as.ggplot(p.exp_PI) + 
+    theme(strip.text = element_text(size = rel(0.9), face = 1)), 
+  as.ggplot(p.exp_FGL) +
+    theme(strip.text = element_text(size = rel(0.9), face = 1),
+          axis.text.y = element_blank(),), 
+  ncol = 2, rel_widths = c(1.18, 1)
+)
+```
+Save the plot
+```{r}
+ggsave(here("output", "20260618-gating-strategy-example.png"), 
+       p.exp, height = 2.2, width = 3.4)
+```
+
+## Example plot for intermediate population at sublethal dose
+Use this flow dataset to generate a plot to illustrate the intermediate population at sublethal dose. We will use 0, 100 mM and 1M treated samples to illustrate the difference in the intermediate population. The 100 mM treated sample has a significant intermediate population, while the 0 and 1M treated samples do not. We will use the 021624 data.
+```{r}
+subset <- with(pData(gs), Date == "021624" & 
+                 Treatment != "5C" & 
+                 Dye == "Both")
+p <- ggcyto(gs[subset], aes(x = BL1.H, y = BL3.H), subset = "singlet") + 
+  geom_hex(bins = 64) + 
+  geom_gate(inter.gate) + 
+  geom_stats(location = "data", adjust = c(0.1, 3), digits = 2, size = 4) + 
+  labs(title = NULL, x = NULL, y = NULL) +
+  facet_wrap(~Treatment, nrow = 1) + 
+  scPars + p.axis
+  #theme(strip.text = element_blank())
+plot(p)
+ggsave(here("output", "20260907-intermediate-population-example.png"), 
+       p, height = 2.25, width = 6.4, bg = "transparent")
+```
+
+## Explore cell size difference in hydrogen peroxide treated cells
+This is based on Jinye's suggestion:
+> I am wondering is whether the cell size and granularity would affect the staining in different ways among species. Thus, I think it makes sense to plot the FL on FSC or SSC and perform a linear regression analysis for each species, if there is no significant difference, we can say the cell property of different species does not affect the staining in different ways. This is a simplified or adapted idea from PMID: 21952134.
+
+Let's plot the distribution of FSC.H as a proxy for cell size
+```{r}
+mult_format <- function() {
+     function(x) format(x/10000,digits = 2) 
+}
+```
+
+```{r}
+subset <- with(pData(gs), Treatment != "5C")
+p1 <- ggcyto(gs[subset], aes(x = FSC.H), subset = "singlet") + 
+  ggridges::geom_density_ridges(aes(y = Treatment),
+                                fill = "forestgreen", alpha = 0.8) + 
+  scale_x_continuous(labels = mult_format(), name = "FSC.H x 10000") +
+  facet_grid(Date ~ Dye) + labs(title = NULL)
+p1
+```
+
+# Extract gated stats and MFI
+
+% of events in each of the three gates
+```{r}
+# we are only interested in the populations after singlet gating
+nodes <- c("singlet", "intermediate", "live", "unstained")
+# get the event count
+gated_cnt <- gs_pop_get_stats(gs, nodes, type = "count")
+# get the MFI for each parameter in each population of interest
+gated_mfi <- gs_pop_get_stats(gs, nodes, type = pop.MFI) %>% 
+  select(sample, pop, starts_with("FungaLight"))
+```
+
+Combine the data and meta data
+```{r}
+gated_stats <- full_join(gated_cnt, gated_mfi, by = c("sample", "pop")) %>% 
+  right_join(pData(gs), by = c("sample" = "name")) %>% 
+  relocate(Date, Treatment, Dye, .after = sample) %>% 
+  relocate(sample, .after = last_col())
+write_tsv(gated_stats,
+          file = here("output", "20260619-log-h2o2-Cg-gated-stats.tsv"))
+```
+
+We don't need the MFI for the latter analysis. add meta data to gated_cnt
+```{r}
+gated_freq <- left_join(sample, gated_cnt, by = c("name" = "sample")) %>% 
+  select(-name) %>% 
+  group_by(Date, Treatment, Dye) %>% 
+  mutate(perc = count / count[pop == "singlet"], .after = count)
+```
+
+# Compare with CFU
+## Read CFU data 
+These are averaged CFU provided by Hanxi. The raw counts data are below.
+```{r}
+cfu <- read_tsv(here("input", "20240219-log-h2o2-Cg-CFU-HT.tsv")) %>% 
+  mutate(
+    Method = "CFU", .after = Treatment,
+    Treatment = fct_recode(Treatment, `0` = "mock"),
+  ) %>%
+  rename(p_live = CFU)
+```
+
+Here are the raw cfu data
+```{r}
+cfu_raw <- read_tsv(here("input", "20240214-0405-h2o2-Cg-CFU-raw.tsv"),
+                    col_types = "cccccciiii", comment = "#")
+```
+
+## CFU method discrepancy
+Hanxi calculated CFU-based survival as the ratio between the peroxide-treated sample and the mock-treated sample, which experienced the same amount of time (2h) in the SC media. This **changes the meaning of the CFU-based estimate**: rather than survival, it measures the fraction of realized growth potential, since the denominator estimate the population size that the sample could have achieved if it didn't experience peroxide stress. It also makes the CFU-based estimate not directly comparable to the %PI+ metric, since the latter quantifies the percent of dead cells in the population and should be compared with the ratio of post-peroxide CFU vs pre-treatment CFU (# of live cells after and before the treatment)
+
+In two separate experiments where I tracked both the pre-treatment CFU and post-mock-treatment CFU, I found that in 2h incubated in SC, the population grew by 2-3 fold, consistent with a ~70 min doubling time of the _C. glabrata_ strain in SC media.
+
+To compare CFU with %PI+, we can divide the CFU_mock_2h by a fixed value, e.g., 2.67, to account for the growth in the mock sample. One caveat of this, however, is that it could render the CFU-based estimate higher than 100% for the 10 mM treated sample, which is not biologically meaningful.
+
+Let's do the calculation first. Note the somewhat confusing notations: `p_live` is defined as the ratio between the  post oxidative stress treatment CFU over the mock 2h CFU, while `p_live_corr` replaces the denominator with the _calculated_ CFU in the pre-treatment sample, by dividing the mock 2h CFU by 2.67. Neither is quantifying the percent live. The first metric quantifies the realized growth potential by comparing the post-treatment to the mock-treated sample CFU, while the second quantifies the fold change over (or the fraction of) the pre-treatment population size.
+```{r}
+multiply_factor <- 2.67
+
+cfu_calc <- cfu_raw %>% 
+  select(Date, Treatment = H2O2_mM, Group, Dilution, Raw_count = Total) %>% 
+  mutate(
+    Date = ymd(Date),
+    Treatment = fct_inseq(Treatment),
+    CFU = Dilution * Raw_count
+  ) %>% 
+  # group by Date to calculate the ratio of MO to MM
+  group_by(Date) %>% 
+  mutate(
+    # even though we call it p_live, they actually quantify a different thing
+    p_live = CFU / CFU[Group == "MM"],
+    p_live_corr = ifelse(Group == "MM", p_live, CFU / (CFU[Group == "MM"] / multiply_factor))
+  ) %>% 
+  # we only need the log dilution series
+  dplyr::filter(Date < ymd("20240301"))
+
+# export the data for paper
+write_tsv(cfu_calc, file = here("output", "20260619-log-h2o2-cfu-estimate.tsv"))
+```
+
+## Calculate survival from PI alone or SYTO 9/PI
+
+For both PI alone and SYTO 9/PI, we will calculate the percent live events. For SYTO 9/PI specifically, we will also record the percent intermediate events and will investigate its utility
+```{r}
+dye_based <- gated_freq %>% 
+  # record the total number of events as the count of singlets
+  group_by(Date, Treatment, Dye) %>% 
+  mutate(total_event_count = count[pop == "singlet"]) %>% 
+  # now we don't need the singlet population and the count variable
+  select(-count) %>% 
+  dplyr::filter(pop != "singlet") %>%
+  #ungroup() %>% 
+  # we will pivot this data frame to a wider format, making 
+  # two new variables out of the percentage variable
+  pivot_wider(names_from = pop, values_from = perc, names_prefix = "p_") %>% 
+  mutate(p_dead = 1 - p_live - p_intermediate) %>% 
+  relocate(p_live, .after = total_event_count)
+
+# export the data for paper
+write_tsv(dye_based, file = here("output", "20260619-log-h2o2-fgl-estimate.tsv"))
+```
+
+
+Combine the dye based results with cfu
+```{r}
+cfu_dye <- bind_rows(
+  # pivot CFU data to separate the p_live and p_live_corr, and label the method accordingly
+  select(cfu_calc, Date, Treatment, starts_with("p")) %>%
+    pivot_longer(cols = starts_with("p"), 
+                 names_to = "Method", values_to = "p_live") %>%
+    mutate(
+      Method = factor(Method, levels = c("p_live", "p_live_corr"),
+                      labels = c("CFU", "CFU_pre"))
+    ),
+  # the dye based data
+  select(dye_based, Date, Treatment, Method = Dye, starts_with("p")) %>% 
+    mutate(Date = mdy(Date))
+) %>% 
+  mutate(
+    Method = factor(Method, levels = c("CFU", "CFU_pre", "PI", "Both"),
+                    labels = c("CFU", "CFU_pre", "PI", "SYTO 9/PI")),
+    Treatment = fct_inorder(Treatment)
+  )
+```
+
+## Plotting the results
+Compare the three methods
+```{r}
+cfu_dye %>% 
+  dplyr::filter(Treatment != "5C", Method != "CFU_pre") %>% 
+  group_by(Treatment, Method) %>%
+  summarise(mean = round(mean(p_live), 3), .groups = "drop") %>% 
+  pivot_wider(names_from = Method, values_from = mean)
+  
+```
+
+```{r}
+h2o2.levels <- c("0" = "0", "10" = "10", "100" = "100", "1000" = "1K")
+p <- cfu_dye %>% 
+  dplyr::filter(Treatment != "5C", Method != "CFU_pre") %>% 
+  ggplot(aes(x = Treatment, y = p_live, group = Method)) +
+  geom_bar(stat = "summary", fun = "mean", fill = "gray70", width = 0.7) +
+  geom_point(aes(shape = factor(Date)), size = 1) + 
+  geom_point(
+    data = dplyr::filter(cfu_dye, Method == "CFU_pre", Treatment == "100") |>
+      mutate(Method = "CFU"), 
+    aes(shape = factor(Date)), size = 1, color = "red2"
+  ) +
+  stat_summary(
+    data = dplyr::filter(cfu_dye, Method == "CFU_pre", Treatment == "100") |>
+      mutate(Method = "CFU"), 
+    fun = "mean", geom = "point", shape = "-", size = 8, color = "red2"
+  ) +
+  scale_shape_manual(values = 4:6, guide = "none") +
+  scale_y_continuous(labels = scales::percent, 
+                     limits = c(NA, 1.1), breaks = seq(0,1,0.5)) +
+  scale_x_discrete(labels = h2o2.levels) +
+  #coord_flip() + 
+  labs(x = bquote(H[2]*O[2]~(mM)), y = "% viable / live") +
+  facet_wrap(~Method, nrow = 1) +
+  theme(strip.background = element_blank(),
+        strip.text = element_text(size = rel(0.9), face = 1),
+        axis.text.x = element_text(size = rel(0.9), angle = 90, vjust = .5),
+        axis.text.y = element_text(size = rel(0.9)),
+        axis.title = element_text(size = rel(0.9)),
+        panel.spacing = unit(1, "lines"))
+p
+```
+
+save the plot
+```{r}
+ggsave(here("output", "20260619-perc-live-compare-three-methods.png"),
+       width = 4, height = 2.5)
+```
+
+Check the percent of events in the "Intermediate" gate.
+
+> 100 mM H2O2 treated sample show a significant increase in the Intermediate gate events.
+
+```{r}
+p.dye <- ungroup(dye_based) %>% 
+  dplyr::filter(Treatment != "5C", Dye == "Both") %>% 
+  select(Date, Treatment, p_live, p_intermediate) %>% 
+  pivot_longer(cols = c(p_live, p_intermediate), 
+               names_to = "par", values_to = "perc") %>% 
+  mutate(par = factor(par, levels = c("p_live", "p_intermediate"),
+                      labels = c("% live", "% intermediate"))) %>% 
+  ggplot(aes(x = Treatment, y = perc, group = par)) +
+  geom_bar(aes(fill = par), position = position_dodge(.9),
+    stat = "summary", fun = "mean", width = 0.8) +
+  geom_point(aes(shape = as.character(Date), color = par), 
+             position = position_jitterdodge(jitter.width = 0.1,
+                                             dodge.width = 0.9),
+             size = 1.5, stroke = 1.2) + 
+  scale_fill_manual(NULL, values = c("gray70", "lightblue3")) +
+  scale_color_manual(NULL, values = c("black", "steelblue")) +
+  scale_shape_manual(values = 4:6, guide = "none") +
+  scale_y_continuous(labels = scales::percent, breaks = seq(0,1,0.25)) +
+  labs(title = "SYTO 9/PI", x = bquote(H[2]*O[2]~(mM)), y = NULL) +
+  theme(strip.text = element_text(size = rel(1.2), face = 2),
+        strip.background = element_blank(),
+        plot.title = element_text(hjust = 0.5),
+        legend.position = "inside",
+        legend.position.inside = c(0.8, 0.9))
+
+p.dye
+```
+## Statistical tests
+We use ANOVA and posthoc test to test for significant differences between the conditions
+```{r}
+#tmp <- dplyr::filter(cfu_dye, Treatment != "5C", Method == "FungaLight") %>% 
+#  mutate(Treatment = fct_inseq(Treatment))
+#lm <- aov(p_live ~ Treatment, data = tmp)
+#TukeyHSD(lm)
+
+cfu_dye %>% 
+  ungroup() %>% 
+  dplyr::filter(Treatment != "5C") %>% 
+  mutate(Treatment = fct_inseq(Treatment)) %>% 
+  select(Treatment, Method, p_live) %>% 
+  nest(data = c(Treatment, p_live)) %>% 
+  mutate(
+    fit = map(data, \(df) aov(p_live ~ Treatment, data = df)),
+    posthoc = map(fit, TukeyHSD),
+    tidied = map(posthoc, broom::tidy)
+  ) %>% 
+  unnest(tidied) %>% 
+  select(Method, contrast, diff = estimate, lwr = conf.low, upr = conf.high,
+         Padj = adj.p.value)
+```
+
+---
+
+Below are hanxi's plotting code
+<!---
+```
+all %>% 
+  dplyr::filter(!Treatment %in% c("mock", "5C"), Method != "wFGL") %>% 
+  mutate(Method = fct_relevel(Method, "CFU", "FGL", "PI")) %>% 
+  ggplot(aes(x = Treatment, y = Score)) +
+  geom_bar(stat = "summary", fun = "mean", fill = "gray") +
+  #geom_point(size = 2, position = position_jitter(0.05)) + 
+  stat_summary(fun.data = "mean_sdl", fun.args = list(mult = 1), 
+               geom = "errorbar",  width = 0.1) +
+  labs(x = bquote(H[2]*O[2]~(mM)), y = "% Live") +
+  facet_wrap(~Method, nrow = 1) +
+  theme_cowplot() +
+  theme(strip.text = element_text(size = rel(1.2), face = 2),
+        strip.background = element_blank())
+ggsave("../output/20240323-for-R35-CFU-compared-with-FGL-and-PI.png", width = 5, height = 3)
+```
+
+```
+combined_data <- read_tsv("/space/htang5/Documents/FUN1_data_analysis/biol-4386-course-project-htang5/Methods Paper Writing/02-FungaLight-Distinguishing-Power/Input/20240219-PI-Both-Distinguishing-Power-gated-CFU-ht.tsv")
+print(combined_data)
+combined_data %>% 
+  dplyr::filter(Dye %in% c("Both")) %>% 
+  dplyr::filter(Treatment %in% c("0", "10", "100")) %>% 
+  ggplot(aes(x = FGS, y = CFU_Survival)) +
+  geom_point(aes(color = Treatment))
+
+combined_data %>% 
+  dplyr::filter(Dye %in% c("Both")) %>% 
+  ggplot(aes(x = Treatment, y = FGS)) +
+  geom_point(aes(color = Date))
+
+combined_data %>% 
+  dplyr::filter(Dye %in% c("Both")) %>% 
+  ggplot(aes(x = Treatment, y = percent_inter)) +
+  geom_point(aes(color = Date))
+#ggsave("../output/20240104-PI-Dilutions-Gated_RP-Plot.png", width = 7, height = 5)
+```
+
+
+```
+combined_data$new_FGS <- 1*combined_data$percent_Live - 0.6*combined_data$percent_inter - combined_data$percent_Dead
+pf1g <- combined_data %>%
+  pivot_longer(cols = c(CFU_Survival, new_FGS),
+               names_to = "Assay",
+               values_to = "Survival") %>% 
+  dplyr::filter(!(Dye %in% c("PI"))) %>% 
+  dplyr::filter(!(Treatment %in% c("5C")))  %>%
+     mutate(Assay = factor(Assay, levels = c("CFU_Survival", "new_FGS"), labels = c("CFU", "FGL"))) %>% 
+  #mutate(Dilution = factor(Dilution, levels = c("250 x", "500 x", "1000 x", "2000 x"))) %>%
+  ggplot(aes(x = Assay, y = Survival)) +
+  facet_wrap(~ Treatment, nrow = 1, labeller = as_labeller(c("0" = "0 mM", "10" = "10 mM", "100" = "100 mM", "1000" = "1000 mM"))) +
+  stat_summary(fun.data = "mean_cl_boot", geom = "pointrange", color = "red2",
+               size = 0.8, position = position_nudge(x = 0.2)) +
+  geom_point(stroke = 1, size = 2, position = position_jitter(0.01)) +
+  scale_y_continuous() +
+  theme_minimal()
+
+pf1g +
+  labs(x = "Assay Type", y = "Survival Quantification") +
+  panel_border(color = "black", size = 1.5) +
+  theme(axis.line = element_blank(),
+        strip.background = element_blank(),
+        axis.text.x = element_text(size = 20, face = "bold", color = "black"),  # Adjust size and face (bold)
+        axis.text.y = element_text(size = 20, face = "bold", color = "black"),
+        axis.title.x = element_text(size = 20, face = "bold"),
+        axis.title.y = element_text(size = 20, face = "bold")
+        )+ 
+  theme(strip.text = element_text(size = 20, face = "bold")) 
+ggsave("../output/20240301-Cg-Log-Gated_.png", width = 7, height = 5)
+```
+
+
+
+
+```
+combined_data$percent_PIDead <- 1 - (combined_data$n_PIDead / combined_data$n_singlet)
+p <- combined_data %>%
+  pivot_longer(cols = c(CFU_Survival, percent_PIDead),
+               names_to = "PIAssay",
+               values_to = "PISurvival") %>% 
+  dplyr::filter(!(Dye %in% c("Both"))) %>% 
+  dplyr::filter(!(Treatment %in% c("5C")))  %>%
+     mutate(PIAssay = factor(PIAssay, levels = c("CFU_Survival", "percent_PIDead"), labels = c("CFU", "PI"))) %>% 
+  #mutate(Dilution = factor(Dilution, levels = c("250 x", "500 x", "1000 x", "2000 x"))) %>%
+  ggplot(aes(x = PIAssay, y = PISurvival)) +
+  facet_wrap(~ Treatment, nrow = 1, labeller = as_labeller(c("0" = "0 mM", "10" = "10 mM", "100" = "100 mM", "1000" = "1000 mM"))) +
+  stat_summary(fun.data = "mean_cl_boot", geom = "pointrange", color = "red2",
+               size = 0.8, position = position_nudge(x = 0.2)) +
+  geom_point(stroke = 1, size = 2, position = position_jitter(0.01)) +
+  scale_y_continuous() +
+  theme_minimal()
+
+p +
+  labs(x = "Assay Type", y = "Survival Quantification") +
+  panel_border(color = "black", size = 1.5) +
+  theme(axis.line = element_blank(),
+        strip.background = element_blank(),
+        axis.text.x = element_text(size = 20, face = "bold", color = "black"),  # Adjust size and face (bold)
+        axis.text.y = element_text(size = 20, face = "bold", color = "black"),
+        axis.title.x = element_text(size = 20, face = "bold"),
+        axis.title.y = element_text(size = 20, face = "bold")
+        )+ 
+  theme(strip.text = element_text(size = 20, face = "bold")) 
+ggsave("../output/20240301-Cg-Log-Gated-PI.png", width = 7, height = 5)
+```
+
+```
+pf1g <- combined_data %>%
+  dplyr::filter(!(Dye %in% c("Both"))) %>% 
+  dplyr::filter(!(Treatment %in% c("1000", "5C")))  %>%
+  #mutate(Dilution = factor(Dilution, levels = c("250 x", "500 x", "1000 x", "2000 x"))) %>%
+  ggplot(aes(x = Treatment, y = CFU_Survival)) +
+  facet_wrap(~ Dye, scale = "free_y") +
+  geom_boxplot() +
+  geom_point(stroke = 1, size = 2, position = position_jitter(0.2)) +
+  scale_y_continuous(labels = scales::percent) +
+  theme_minimal()
+pf1g +
+  labs(x = "Hydrogen Peroxide Treatment Concentration", y = "CFU Survival") +
+  panel_border(color = "black", size = 1.5) +
+  theme(axis.line = element_blank(),
+        strip.background = element_blank(),
+        axis.text.x = element_text(size = 12, face = "bold", color = "black"),  # Adjust size and face (bold)
+        axis.text.y = element_text(size = 16, face = "bold", color = "black"),
+        axis.title.x = element_text(size = 16, face = "bold"),
+        axis.title.y = element_text(size = 16, face = "bold")
+        )+ 
+  theme(strip.text = element_text(size = 16, face = "bold")) 
+#ggsave("../output/20240104-PI-Dilutions-Gated_RP-Plot.png", width = 7, height = 5)
+```
+--->

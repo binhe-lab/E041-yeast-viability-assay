@@ -167,7 +167,7 @@ for(date in c("021424", "021624", "021724")){
   p <- ggcyto(gs[pData(gs)$Date == date], aes(x = BL1.H, y = BL3.H), subset = "singlet") + 
     geom_hex(bins = 128) + 
     geom_gate(live.gate) + 
-    geom_stats(location = "data", adjust = c(0.005, 5), digits = 1) + 
+    geom_stats(location = "data", adjust = c(0.005, 0.8), digits = 1) + 
     labs(title = paste0("Date: ", date)) +
     facet_grid(Dye ~ Treatment) +# scPars +
     p.axis
@@ -228,7 +228,7 @@ for(date in c("021424", "021624", "021724")){
   p <- ggcyto(gs[pData(gs)$Date == date], aes(x = BL1.H, y = BL3.H), subset = "singlet") + 
     geom_hex(bins = 128) + 
     geom_gate(unstained.gate) + 
-    geom_stats(location = "data", adjust = c(0.005, 5), digits = 1) + 
+    geom_stats(location = "data", adjust = c(0.005, 0.8), digits = 1) + 
     labs(title = paste0("Date: ", date)) +
     facet_grid(Dye ~ Treatment) +# scPars +
     p.axis
@@ -277,6 +277,25 @@ Save the plot
 ```{r}
 ggsave(here("output", "20260618-gating-strategy-example.png"), 
        p.exp, height = 2.2, width = 3.4)
+```
+
+## Example plot for intermediate population at sublethal dose
+Use this flow dataset to generate a plot to illustrate the intermediate population at sublethal dose. We will use 0, 100 mM and 1M treated samples to illustrate the difference in the intermediate population. The 100 mM treated sample has a significant intermediate population, while the 0 and 1M treated samples do not. We will use the 021624 data.
+```{r}
+subset <- with(pData(gs), Date == "021624" & 
+                 Treatment != "5C" & 
+                 Dye == "Both")
+p <- ggcyto(gs[subset], aes(x = BL1.H, y = BL3.H), subset = "singlet") + 
+  geom_hex(bins = 64) + 
+  geom_gate(inter.gate) + 
+  geom_stats(location = "data", adjust = c(0.1, 3), digits = 2, size = 4) + 
+  labs(title = NULL, x = NULL, y = NULL) +
+  facet_wrap(~Treatment, nrow = 1) + 
+  scPars + p.axis
+  #theme(strip.text = element_blank())
+plot(p)
+ggsave(here("output", "20260907-intermediate-population-example.png"), 
+       p, height = 2.25, width = 6.4, bg = "transparent")
 ```
 
 ## Explore cell size difference in hydrogen peroxide treated cells
