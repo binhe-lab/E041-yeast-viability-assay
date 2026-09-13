@@ -264,7 +264,7 @@ Here we will be presenting the percentages of the PI-positive and Intermediate p
 Plot the percentages
 ```{r}
 # prepare data
-tmp <- gated_stats %>% 
+dat_perc <- gated_stats %>% 
   dplyr::filter(Dilution == "1000") %>% 
   group_by(Date, Treatment, Dye) %>% 
   mutate(perc = count / count[pop == "singlet"],
@@ -273,10 +273,10 @@ tmp <- gated_stats %>%
   # count > 2 remove rows with the mismatching population and dye, e.g., 
   # PI-positive and SYTO9
   dplyr::filter(pop %in% c("PI-positive", "Intermediate"), count > 2) %>% 
-  mutate(Treatment = fct_inorder(Treatment),
+  mutate(Treatment = factor(Treatment, levels = c("0", "10", "100", "1000")),
          Dye = factor(Dye, levels = c("SYTO9", "PI")))
 
-p <- tmp %>% 
+p <- dat_perc %>% 
   ggplot(aes(x = Treatment, y = perc)) +
   #geom_bar(stat = "summary", fun = "mean", fill = "gray60", width = 0.6) +
   stat_summary(fun = "mean", geom = "point", shape = 95, color = "red",
@@ -300,28 +300,51 @@ ggsave("../output/20250106-fig3b-percent-PI-pos-SYTO9-inter-over-treat.png",
 Statistical test (ANOVA)
 1. For SYTO9
 ```{r}
-lm <- lm(perc ~ Treatment, data = dplyr::filter(tmp, Dye == "SYTO9"))
-summary(lm)
+fit_syto9 <- lm(perc ~ Treatment, data = dplyr::filter(dat_perc, Dye == "SYTO9"))
+summary(fit_syto9)
+
+# Holm adjustment: only the three treatment comparisons
+p_raw <- coef(summary(fit_syto9))[-1, "Pr(>|t|)"]
+p.adjust(p_raw, method = "holm")
+```
+
+A better method is to perform Dunnett's test, which compares each treatment group to the control group (0 mM H2O2). This can be done using the `multcomp` package in R.
+```{r}
+# Dunnett comparisons against the first factor level
+dunnett_syto9 <- multcomp::glht(
+  fit_syto9,
+  linfct = multcomp::mcp(Treatment = "Dunnett")
+)
+
+summary(dunnett_syto9, test = multcomp::adjusted("single-step"))
 ```
 
 2. For PI
 ```{r}
-lm <- lm(perc ~ Treatment, data = dplyr::filter(tmp, Dye == "PI"))
-summary(lm)
+fit_pi <- lm(perc ~ Treatment, data = dplyr::filter(dat_perc, Dye == "PI"))
+
+dunnett_pi <- multcomp::glht(
+  fit_pi,
+  linfct = multcomp::mcp(Treatment = "Dunnett")
+)
+
+summary(dunnett_pi, test = multcomp::adjusted("single-step"))
 ```
 
 ## MFI for all cells
 MFI will be plotted for all events in order to reveal an overall increase in SYTO9 signal in contrast to PI
 ```{r}
 # prepare data
-tmp <- gated_stats %>% 
+dat_mfi <- gated_stats %>% 
   dplyr::filter(Dilution == "1000", pop == "singlet", Dye == "SYTO9") %>% 
   rename(Green = "Fungalight Green-H", Red = "Fungalight Red-H") %>% 
-  mutate(Treatment = fct_inorder(Treatment)) %>% 
+  mutate(
+    Treatment = factor(Treatment, levels = c("0", "10", "100", "1000"))
+  ) %>% 
   dplyr::select(Date, Treatment, Green, Red) %>% 
   pivot_longer(Green:Red, names_to = "Channel", values_to = "MFI")
 
-p <- tmp %>% 
+p <- dat_mfi %>% 
   ggplot(aes(x = Treatment, y = MFI)) +
   stat_summary(fun = "mean", geom = "point", color = "red",
                shape = 95, size = 10) +
@@ -348,14 +371,28 @@ ggsave(here("output", "20250106-fig3c-MFI-SYTO9-inter-over-treat.png"),
 Statistical test (ANOVA)
 1. For SYTO9, green channel
 ```{r}
-lm <- lm(MFI ~ Treatment, data = dplyr::filter(tmp, Channel == "Green"))
-summary(lm)
+fit_syto9_mfi <- lm(MFI ~ Treatment,
+                    data = dplyr::filter(dat_mfi, Channel == "Green"))
+
+dunnett_syto9_mfi <- multcomp::glht(
+  fit_syto9_mfi,
+  linfct = multcomp::mcp(Treatment = "Dunnett")
+)
+
+summary(dunnett_syto9_mfi, test = multcomp::adjusted("single-step"))
 ```
 
 2. For SYTO9, red channel
 ```{r}
-lm <- lm(MFI ~ Treatment, data = dplyr::filter(tmp, Channel == "Red"))
-summary(lm)
+fit_pi_mfi <- lm(MFI ~ Treatment,
+                 data = dplyr::filter(dat_mfi, Channel == "Red"))
+
+dunnett_pi_mfi <- multcomp::glht(
+  fit_pi_mfi,
+  linfct = multcomp::mcp(Treatment = "Dunnett")
+)
+
+summary(dunnett_pi_mfi, test = multcomp::adjusted("single-step"))
 ```
 
 # Analysis 2: dye concentrations
