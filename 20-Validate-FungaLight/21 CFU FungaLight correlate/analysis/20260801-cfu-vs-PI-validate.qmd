@@ -38,15 +38,23 @@ cfu_raw <- read_tsv(here("input", "20260707-0715-log-h2o2-Cg-CFU-raw.tsv"),
                     col_types = cols(), comment = "#")
 ```
 
+Define treatment levels
+```{r}
+treat_levels <- c("0", "10", "100", "1000")
+```
+
 Calculate the CFU
 ```{r}
+#| label: calculate the CFU
+#| eval: false
+
 cfu_calc <- cfu_raw %>% 
   select(
     Date, ID, Treatment = H2O2_mM, Group, Dilution, Plated_mL, Raw_count = Total
   ) %>% 
   mutate(
     Date = ymd(Date),
-    Treatment = fct_inseq(as.character(Treatment)),
+    Treatment = factor(as.character(Treatment), levels = treat_levels),
     # note that in my experiment I don't always plate 100 uL. so, we need to account for the plated volume
     CFU = Dilution * Raw_count / Plated_mL
   ) %>% 
@@ -64,6 +72,38 @@ cfu_calc <- cfu_raw %>%
 
 # export the data for paper
 write_tsv(cfu_calc, file = here("output", "20260707-log-h2o2-cfu-estimate.tsv"))
+```
+
+Directly load the result
+```{r}
+cfu_calc <- read_tsv(here("output", "20260707-log-h2o2-cfu-estimate.tsv")) |> 
+  mutate(Treatment = factor(as.character(Treatment), levels = treat_levels))
+```
+
+Calculate the mean and standard deviation of the amount of growth during the mock treatment
+```{r}
+#| label: calculate the mean and sd of the mock treatment
+mock_growth <- cfu_calc %>% 
+  dplyr::filter(Group == "Mock") %>% 
+  dplyr::select(Date, p_live_pre)
+
+mock_stats <- mock_growth |> 
+  group_by(Date) |> 
+  summarise(
+    mean = mean(p_live_pre),
+    sd = sd(p_live_pre),
+    .groups = "drop"
+  )
+
+mock_stats
+
+# grand mean and standard deviations
+mock_growth_mean <- mean(mock_stats$mean)
+mock_growth_sd <- sd(mock_stats$mean)
+
+sprintf("The grand mean of the mock treatment is %.3f, and the standard deviation is %.3f", 
+       mock_growth_mean, mock_growth_sd)
+  
 ```
 
 ## %PI positive
@@ -102,7 +142,7 @@ cfu_dye <- bind_rows(
     mutate(
       Method = factor(Method, levels = c("CFU", "CFU_pre", "PI"),
                       labels = c("CFU", "CFU_pre", "PI")),
-      Treatment = fct_inorder(Treatment)
+      Treatment = factor(Treatment, levels = treat_levels)
     )
 )
 ```

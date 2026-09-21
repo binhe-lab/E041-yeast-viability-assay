@@ -119,11 +119,7 @@ This is the live population with red fluorescence below 10^2.2
 ```{r}
 scPars <- ggcyto_par_set(limits = list(x = c(0,10^5.5), y = c(0,10^5.5)))
 dates <- unique(pData(gs)$Date)
-#polygon <- matrix(c(0, 5*10^3, 5*10^3, 0, # BL1.H, green
-#                    10^2.2, 10^2.2, 0, 0),# BL3.H, red
-#                  ncol = 2)
-#colnames(polygon) <- c("BL1.H", "BL3.H")
-#live.gate <- polygonGate(filterId = "live", .gate = polygon)
+
 p.axis <- list(
   scale_x_logicle(breaks = 10^c(2,3,4,5)),
   scale_y_logicle(breaks = 10^c(2,3,4,5)),
@@ -140,6 +136,9 @@ for(date in dates){
     labs(title = paste0("Date: ", date)) +
     facet_wrap(~ fct_inseq(Treatment)) +
     p.axis + scPars
+  p <- as.ggplot(p)
+  # ggcyto 1.38.1 leaves this class behind, causing print() to convert twice.
+  class(p) <- setdiff(class(p), "ggcyto")
   print(p)
 }
 ```
@@ -160,13 +159,6 @@ This is the intermediate population with high Red and Green. We hypothesize that
 > 2. % intermediate population peaked at 250 mM dose. Again, from 0.5M and up, we don't see much distinction among the samples.
 
 ```{r}
-#polygon <- matrix(c(10^5, 1*10^3, 10^5,
-#                    10^2.2, 10^2.2, 10^4), ncol = 2)
-#polygon <- matrix(c(10^3, 10^5.5, 10^5.5,   # BL1.H, green
-#                    10^2.2, 10^2.2, 10^4.5),# BL3.H, red
-#                  ncol = 2)
-#colnames(polygon) <- c("BL1.H", "BL3.H")
-#inter.gate <- polygonGate(filterId = "inter", .gate = polygon)
 for(date in dates){
   p <- ggcyto(gs[pData(gs)$Date == date], aes(x = BL1.H, y = BL3.H),
               subset = "singlet") + 
@@ -176,6 +168,9 @@ for(date in dates){
     labs(title = paste0("Date: ", date)) +
     facet_wrap(~ fct_inseq(Treatment)) +
     p.axis + scPars
+  p <- as.ggplot(p)
+  # ggcyto 1.38.1 leaves this class behind, causing print() to convert twice.
+  class(p) <- setdiff(class(p), "ggcyto")
   print(p)
 }
 ```
@@ -415,7 +410,7 @@ ggsave("../output/20250120-linear-h2o2-CFU-FGL-compare.png",
        width = 3.1, height = 3.1)
 ```
 ## Statistical tests
-We use Tukey HSD test to compare all pairs of conditionsn for CFU
+We use Tukey HSD test to compare all pairs of conditions for CFU
 ```{r}
 tmp <- aov(p_live ~ Treatment, data = cfu_calc)
 TukeyHSD(tmp)
@@ -472,7 +467,11 @@ p <- ggcyto(gs[pData(gs)$Treatment %in% c("100", "250")],
   facet_grid(Treatment ~ Date) + 
   labs(title = NULL) +
   p.axis + scPars
-p
+p <- as.ggplot(p)
+# ggcyto 1.38.1 leaves this class behind, causing print() to convert twice.
+class(p) <- setdiff(class(p), "ggcyto")
+print(p)
+
 ggsave("../output/20250214-example-variability-between-replicates.png", 
        width = 5, height = 3.5)
 ```

@@ -188,6 +188,21 @@ gs_pop_add(gs, live.gate, parent = "singlet", name = "live")
 recompute(gs)
 ```
 
+Plot just the SYTO 9/PI %live with all three days in one plot
+```{r}
+p <- ggcyto(gs[pData(gs)$Treatment != "5C" & pData(gs)$Dye == "Both"],
+            aes(x = BL1.H, y = BL3.H), subset = "singlet") + 
+  geom_hex(bins = 64) + 
+  geom_gate(live.gate) + 
+  geom_stats(location = "data", digits = 1, adjust = c(0.004, 0.7)) + 
+  facet_grid(Date~Treatment) +# scPars +
+  labs(title = NULL, x = NULL, y = NULL) +
+  p.axis
+plot(p)
+ggsave(filename = here("output", "20260912-SYTO9-PI-perc-live-all-days.png"), 
+       p, width = 6, height = 4.6)
+```
+
 ## Gate for the intermediate/damaged population with high SYTO 9
 This is the intermediate population with high Red and Green. We hypothesize that they represent oxidatively damaged cells with partially compromised plasma membranes, resulting in more SYTO9 accumulation but not a significant increase in PI.
 
@@ -362,10 +377,12 @@ gated_freq <- left_join(sample, gated_cnt, by = c("name" = "sample")) %>%
 ## Read CFU data 
 These are averaged CFU provided by Hanxi. The raw counts data are below.
 ```{r}
+treat_levels = c("5C", "0", "10", "100", "1000")
 cfu <- read_tsv(here("input", "20240219-log-h2o2-Cg-CFU-HT.tsv")) %>% 
   mutate(
     Method = "CFU", .after = Treatment,
-    Treatment = fct_recode(Treatment, `0` = "mock"),
+    Treatment = if_else(Treatment == "mock", "0", Treatment) |> 
+      factor(levels = treat_levels)
   ) %>%
   rename(p_live = CFU)
 ```
@@ -381,28 +398,45 @@ Hanxi calculated CFU-based survival as the ratio between the peroxide-treated sa
 
 In two separate experiments where I tracked both the pre-treatment CFU and post-mock-treatment CFU, I found that in 2h incubated in SC, the population grew by 2-3 fold, consistent with a ~70 min doubling time of the _C. glabrata_ strain in SC media.
 
-To compare CFU with %PI+, we can divide the CFU_mock_2h by a fixed value, e.g., 2.67, to account for the growth in the mock sample. One caveat of this, however, is that it could render the CFU-based estimate higher than 100% for the 10 mM treated sample, which is not biologically meaningful.
+To compare CFU with %PI+, we can divide the CFU_mock_2h by the population growth factor measured in separate experiments (2026-07-15), to account for the growth in the mock sample. One caveat of this, however, is that it could render the CFU-based estimate higher than 100% for the 10 mM treated sample, which is not biologically meaningful.
 
-Let's do the calculation first. Note the somewhat confusing notations: `p_live` is defined as the ratio between the  post oxidative stress treatment CFU over the mock 2h CFU, while `p_live_corr` replaces the denominator with the _calculated_ CFU in the pre-treatment sample, by dividing the mock 2h CFU by 2.67. Neither is quantifying the percent live. The first metric quantifies the realized growth potential by comparing the post-treatment to the mock-treated sample CFU, while the second quantifies the fold change over (or the fraction of) the pre-treatment population size.
+Let's do the calculation first. Note the somewhat confusing notations: `p_live` is defined as the ratio between the  post oxidative stress treatment CFU over the mock 2h CFU, while `p_live_pre` replaces the denominator with the _calculated_ CFU in the pre-treatment sample, by dividing the mock 2h CFU by the mock growth factor. Neither is equivalent to the % live quantified by PI or SYTO 9/PI. The first CFU-based metric quantifies the realized growth potential by comparing the post-treatment to the mock-treated sample CFU, while the second quantifies the fold change over (or the fraction of) the pre-treatment population size.
+
+Obtain the `multiply_factor` using the 2026-07-15 experimental data
 ```{r}
-multiply_factor <- 2.67
+mock_growth <- read_tsv(here("output", "20260707-log-h2o2-cfu-estimate.tsv")) |> 
+  dplyr::filter(Group == "Mock") |> 
+  dplyr::select(Date, p_live_pre)
 
-cfu_calc <- cfu_raw %>% 
-  select(Date, Treatment = H2O2_mM, Group, Dilution, Raw_count = Total) %>% 
+mock_stats <- mock_growth |> 
+  group_by(Date) |> 
+  summarise(
+    mean = mean(p_live_pre),
+    sd = sd(p_live_pre)
+  )
+
+multiply_factor = mean(mock_stats$mean)
+
+sprintf("The average growth factor of the mock-treated sample in 2h is %.2f", multiply_factor)
+```
+
+```{r}
+cfu_calc <- cfu_raw |> 
+  select(Date, Treatment = H2O2_mM, Group, Dilution, Raw_count = Total) |> 
   mutate(
     Date = ymd(Date),
-    Treatment = fct_inseq(Treatment),
+    Treatment = factor(Treatment, levels = treat_levels),
     CFU = Dilution * Raw_count
-  ) %>% 
+  ) |> 
+  # we only need the log dilution series
+  dplyr::filter(Date < ymd("20240301")) |> 
   # group by Date to calculate the ratio of MO to MM
-  group_by(Date) %>% 
+  group_by(Date) |> 
   mutate(
     # even though we call it p_live, they actually quantify a different thing
     p_live = CFU / CFU[Group == "MM"],
-    p_live_corr = ifelse(Group == "MM", p_live, CFU / (CFU[Group == "MM"] / multiply_factor))
-  ) %>% 
-  # we only need the log dilution series
-  dplyr::filter(Date < ymd("20240301"))
+    p_live_pre = CFU / (CFU[Group == "MM"] / multiply_factor)
+  )
 
 # export the data for paper
 write_tsv(cfu_calc, file = here("output", "20260619-log-h2o2-cfu-estimate.tsv"))
@@ -439,7 +473,7 @@ cfu_dye <- bind_rows(
     pivot_longer(cols = starts_with("p"), 
                  names_to = "Method", values_to = "p_live") %>%
     mutate(
-      Method = factor(Method, levels = c("p_live", "p_live_corr"),
+      Method = factor(Method, levels = c("p_live", "p_live_pre"),
                       labels = c("CFU", "CFU_pre"))
     ),
   # the dye based data
@@ -457,7 +491,7 @@ cfu_dye <- bind_rows(
 Compare the three methods
 ```{r}
 cfu_dye %>% 
-  dplyr::filter(Treatment != "5C", Method != "CFU_pre") %>% 
+  dplyr::filter(Treatment != "5C") %>% 
   group_by(Treatment, Method) %>%
   summarise(mean = round(mean(p_live), 3), .groups = "drop") %>% 
   pivot_wider(names_from = Method, values_from = mean)
@@ -486,7 +520,7 @@ p <- cfu_dye %>%
                      limits = c(NA, 1.1), breaks = seq(0,1,0.5)) +
   scale_x_discrete(labels = h2o2.levels) +
   #coord_flip() + 
-  labs(x = bquote(H[2]*O[2]~(mM)), y = "% viable / live") +
+  labs(x = bquote(H[2]*O[2]~(mM)), y = "% viable") +
   facet_wrap(~Method, nrow = 1) +
   theme(strip.background = element_blank(),
         strip.text = element_text(size = rel(0.9), face = 1),
@@ -495,6 +529,22 @@ p <- cfu_dye %>%
         axis.title = element_text(size = rel(0.9)),
         panel.spacing = unit(1, "lines"))
 p
+```
+Show the mean and range for the manuscript writing
+```{r}
+cfu_dye |> 
+  dplyr::filter(Treatment != "5C") |> 
+  group_by(Treatment, Method) |> 
+  summarise(
+    mean = mean(p_live), 
+    min = min(p_live), 
+    max = max(p_live), 
+    .groups = "drop"
+  ) |> 
+  mutate(
+    mean_rng = paste0(round(mean, 2), " (", round(min, 2), "-", round(max, 2), ")")
+  ) |> 
+  pivot_wider(id_cols = Treatment, names_from = Method, values_from = mean_rng)
 ```
 
 save the plot
@@ -556,7 +606,11 @@ cfu_dye %>%
   ) %>% 
   unnest(tidied) %>% 
   select(Method, contrast, diff = estimate, lwr = conf.low, upr = conf.high,
-         Padj = adj.p.value)
+         Padj = adj.p.value) |> 
+  # print the numeric columns showing two significant digits
+  mutate(
+    across(where(is.numeric), ~ signif(.x, 2))
+  )
 ```
 
 ---
