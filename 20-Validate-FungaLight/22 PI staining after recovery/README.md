@@ -1,0 +1,1 @@
+to test the "secondary necrosis" hypothesis, which suggests that hydrogen peroxide treated yeast cells can go through progressive loss of plasma membrane integrity, resulting in differences between the CFU and dye-based viability estimates when the latter was done right after the treatment. samples were recovered for 4-24h in SC media and PI-stained and requantified.
