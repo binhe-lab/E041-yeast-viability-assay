@@ -1,5 +1,5 @@
 ---
-title: "Apply FungaLight to _C. albicans_ treated with H2O2, compare with CFU"
+title: "Apply SYTO 9/PI to _C. albicans_ treated with H2O2, compare with CFU"
 author: Hanxi Tang, Bin He
 date: "2025-03-05 (updated `r Sys.time()`)"
 output:
@@ -24,7 +24,7 @@ old <- theme_set(theme_minimal(base_size = 14) + panel_border(color = "gray20"))
 ```
 
 # Background & Goal
-Having optimized the FungaLight assay in _C. glabrata_ under hydrogen peroxide treatment and compared its result to CFU, we would like to test its applicability beyond this single species. To do so, Hanxi applied FungaLight to _S. cerevisiae_  and _C. albicans_, two other commonly used yeast species, also treated with hydrogen peroxide, and compared the results to CFU. Because the three species have different basal resistance to hydrogen peroxide, a different concentration series were used.
+Having optimized the SYTO 9/PI assay in _C. glabrata_ under hydrogen peroxide treatment and compared its result to CFU, we would like to test its applicability beyond this single species. To do so, Hanxi applied SYTO 9/PI to _S. cerevisiae_  and _C. albicans_, two other commonly used yeast species, also treated with hydrogen peroxide, and compared the results to CFU. Because the three species have different basal resistance to hydrogen peroxide, a different concentration series were used.
 
 The experiments for _S. cerevisiae_ were conducted on 2024.02.25-28, and for _C. albicans_ on 20240318-23. Post-treatment cells were stained with PI or PI+SYTO9 (=FungaLight), and run through flow cytometry. The same sample was also plated for CFU.
 
@@ -70,7 +70,7 @@ write_tsv(pData(dat), file = "../input/20240318-log-h2o2-ca-sample.tsv")
 # Gatting strategies {.tabset}
 ## Load all gates from specification file
 ```{r}
-source("../script/20250206-FGL-flow-gate-specification-Cg.R")
+source("../script/20250206-FGL-flow-gate-specification.R")
 # below were the content initially used to populate the specification file above
 ## outlier gate
 #outlier.gate <- rectangleGate(filterId = "-outlier", "FSC.H" = c(1.2e5, 1e6), "SSC.H" = c(1e2, 1e6))
@@ -158,12 +158,14 @@ p.axis <- list(
 )
 for(date in unique(pData(gs)$Date)){
   p <- ggcyto(gs[pData(gs)$Date == date], aes(x = BL1.H, y = BL3.H), subset = "singlet") + 
-    geom_hex(bins = 128) + 
+    geom_hex(aes(fill = after_stat(ncount)), bins = 128) + 
     geom_gate(live.gate.ca) + 
     geom_stats(location = "gate", adjust = c(0.03, 2), digits = 1, ) + 
     labs(title = paste0("Date: ", date)) +
     facet_grid(Dye ~ factor(Treatment, levels = treatment.levels)) +# scPars +
     p.axis
+  p <- as.ggplot(p)
+  class(p) <- setdiff(class(p), "ggcyto")
   print(p)
 }
 ```
@@ -189,12 +191,14 @@ This is the intermediate population with high Red and Green. We hypothesize that
 for(date in unique(pData(gs)$Date)){
   p <- ggcyto(gs[pData(gs)$Date == date], aes(x = BL1.H, y = BL3.H),
               subset = "singlet") + 
-    geom_hex(bins = 128) + 
+    geom_hex(aes(fill = after_stat(ncount)), bins = 128) + 
     geom_gate(inter.gate.ca) + 
     geom_stats(location = "data",  adjust = c(0.05, 5), digits = 3) + 
     labs(title = paste0("Date: ", date)) +
     facet_grid(Dye ~ factor(Treatment, levels = treatment.levels)) + scPars + 
     p.axis
+  p <- as.ggplot(p)
+  class(p) <- setdiff(class(p), "ggcyto")
   print(p)
 }
 ```
@@ -212,9 +216,9 @@ scPars <- ggcyto_par_set(limits = list(x = c(0,10^5), y = c(0,10^4.2)))
 treatment_labels <- c(
   "0" = "0 mM", "0.6" = "0.6 mM", "6" = "6 mM", "1000" = "1M"
 )
-p <- ggcyto(gs[with(pData(gs), Date == "031824" & Dye == "Both")], 
+p <- ggcyto(gs[with(pData(gs), Date == "032024" & Dye == "Both")], 
             aes(x = BL1.H, y = BL3.H), subset = "singlet") + 
-  geom_hex(bins = 128) + 
+  geom_hex(aes(fill = after_stat(ncount)), bins = 128) + 
   geom_gate(live.gate.ca, colour = "gray20") + 
   geom_gate(inter.gate.ca, colour = "steelblue3") + 
   #geom_stats(location = "gate", adjust = c(0.02, 2), digits = 1, fill = NA) + 
@@ -223,7 +227,9 @@ p <- ggcyto(gs[with(pData(gs), Date == "031824" & Dye == "Both")],
   scPars + p.axis +
   theme(plot.title = element_blank(), axis.title = element_blank(),
         strip.text = element_text(size = rel(0.8), face = 2))
-p
+p <- as.ggplot(p)
+class(p) <- setdiff(class(p), "ggcyto")
+print(p)
 
 ggsave("../output/20250316-Ca-FGL-representative-plot.png", 
        height = 2, width = 5.5)
@@ -248,7 +254,10 @@ p1 <- ggcyto(gs[subset], aes(x = FSC.H), subset = "singlet") +
         fill = "forestgreen", alpha = 0.8) + 
   scale_x_continuous(labels = mult_format(), name = "FSC.H x 10000") +
     facet_grid(Date ~ Dye) + labs(title = NULL)
-p1
+p1 <- as.ggplot(p1)
+class(p1) <- setdiff(class(p1), "ggcyto")
+print(p1)
+
 ggsave("../output/20250324-Ca-log-h2o2-cell-size-distribution-compare.png",
        width = 4, height = 4)
 ```
@@ -281,32 +290,14 @@ gated_freq <- left_join(sample, gated_cnt, by = c("name" = "sample")) %>%
   mutate(perc = count / count[pop == "singlet"], .after = count)
 ```
 
-```
-#gated_stats <- gs_pop_get_stats(gs, type = "count") %>% 
-#  as_tibble() %>% 
-#  mutate(pop = gsub(".*/", "", pop), pop = gsub("-outlier", "cells", pop)) %>% 
-#  pivot_wider(names_from = pop, names_prefix = "n_", values_from = count) %>% 
-#  mutate(
-#    #p_singlet = n_singlet / n_cells,
-#    p_live = n_live / n_singlet,
-#    p_intermediate = n_intermediate / n_singlet,
-#    p_dead = 1 - p_live - p_intermediate
-#  )
-#write_tsv(gated_data, file = "../Input/20240124-fig-2-Dye-Order-gated-ht.tsv")
-#print(gated_data)
-```
-
-```
-final <- select(pData(dat), sample = name, everything()) %>% 
-  left_join(select(gated_stats, -starts_with("n_")),  by = "sample") %>% 
-  left_join(popMFI, by = "sample")
-
-write_tsv(final, file = "../output/12.03-gated-output-20240214.tsv")
-print(final %>% select(-sample))
-```
 
 # Compare with CFU
 ## Read CFU data 
+We will calculate the `CFU_pre` using a separately measured growth multiply_factor in the mock sample. See `20-Validate-FGL-flow/21 CFU FGL-flow correlate/20260912-log-h2o2-cfu-vs-dye.qmd` for details
+```{r}
+multiply_factor = 3.41 # based on separate measurement
+```
+
 These are averaged CFU provided by Hanxi. Here are the raw cfu data
 ```{r}
 cfu_raw <- read_tsv("../input/20240225-0323-h2o2-Sc-Ca-CFU-raw.tsv",
@@ -318,16 +309,19 @@ cfu_calc <- cfu_raw %>%
          CFU = Dilution * Raw_count) %>% 
   # group by Date to calculate the ratio of MO to MM
   group_by(Date) %>% 
-  mutate(p_live = CFU / CFU[Group == "MM"]) %>% 
-  # retain only Ca data
-  dplyr::filter(Species == "Ca")
+  mutate(p_live = CFU / CFU[Group == "MM"],
+         p_live_pre = CFU / (CFU[Group == "MM"] / multiply_factor))
 
 # export the data for paper
-#write_tsv(cfu_calc, file = "../output/20250315-Sc-Ca-h2o2-cfu-estimate.tsv")
-```
-## Calculate survival from PI alone or FungaLight
+write_tsv(cfu_calc, file = "../output/20250315-Sc-Ca-h2o2-cfu-estimate.tsv")
 
-For both PI alone and FungaLight, we will calculate the percent live events. For FungaLight specifically, we will also record the percent intermediate events and will investigate its utility
+# retain only Ca data
+cfu_calc_ca <- dplyr::filter(cfu_calc, Species == "Ca")
+print(cfu_calc_ca)
+```
+## Calculate survival from PI alone or SYTO 9/PI
+
+For both PI alone and SYTO 9/PI, we will calculate the percent live events. For SYTO 9/PI specifically, we will also record the percent intermediate events and will investigate its utility
 ```{r}
 dye_based <- gated_freq %>% 
   # record the total number of events as the count of singlets
@@ -346,36 +340,17 @@ dye_based <- gated_freq %>%
 # export the data for paper
 write_tsv(dye_based, file = "../output/20250324-Ca-h2o2-fgl-estimate.tsv")
 ```
-```
-PI <- final %>% 
-  dplyr::filter(Dye == "PI") %>% 
-  select(Date, Treatment, Method = Dye, Score = p_live)
-
-FGL <- final %>% 
-  dplyr::filter(Dye == "Both") %>% 
-  mutate(
-    wFGL = p_live * 2/log(BL1_live, 10)
-  ) %>% 
-  select(Date, Treatment, wFGL, FGL = p_live) %>% 
-  pivot_longer(cols = c(wFGL, FGL), names_to = "Method", values_to = "Score")
-  
-
-all <- bind_rows(
-  PI, FGL,
-  mutate(cfu, Method = "CFU") %>% rename(Score = CFU)
-) 
-```
 
 Combine the dye based results with cfu
 ```{r}
 cfu_dye <- bind_rows(
-  cfu_calc |> #dplyr::filter(Species == "Ca") |>
+  cfu_calc_ca |> 
     mutate(Method = "CFU") |> 
     select(Date, Treatment, Method, p_live),
   select(dye_based, Date, Treatment, Method = Dye, starts_with("p"))) %>% 
   mutate(
     Method = factor(Method, levels = c("CFU", "PI", "Both"),
-                    labels = c("CFU", "PI", "FungaLight")),
+                    labels = c("CFU", "PI", "SYTO 9/PI")),
     Treatment = fct_inorder(Treatment)
   )
 ```
@@ -383,13 +358,13 @@ cfu_dye <- bind_rows(
 ## Plotting the results
 CFU survival
 ```{r}
-p.cfu <- cfu_calc %>% 
+p.cfu <- cfu_calc_ca %>% 
   #dplyr::filter(Species == "Ca") %>%
   ggplot(aes(x = Treatment, y = p_live)) +
   geom_bar(stat = "summary", fun = "mean", fill = "gray70", width = 0.8) +
   geom_point(aes(shape = as.character(Date)), 
-             position = position_jitter(0.1),
-             size = 1.5) + 
+             #position = position_jitter(0.1),
+             size = 1) + 
   scale_shape_manual(values = 4:6, guide = "none") +
   scale_y_continuous(labels = scales::percent, 
                      limits = c(NA, 1.1), breaks = seq(0,1,0.5)) +
@@ -398,7 +373,7 @@ p.cfu <- cfu_calc %>%
 p.cfu
 ```
 
-FungaLight percent live and percent intermediate
+SYTO 9/PI percent live and percent intermediate
 ```{r}
 p.dye.side_by_side <- dye_based %>% 
   dplyr::filter(Treatment != "5C", Dye == "Both") %>%
@@ -411,15 +386,14 @@ p.dye.side_by_side <- dye_based %>%
   geom_bar(aes(fill = par), position = position_dodge(0.9),
            stat = "summary", fun = "mean", width = 0.8) +
   geom_point(aes(shape = as.character(Date), color = par), 
-             position = position_jitterdodge(jitter.width = 0.1,
-                                             dodge.width = 0.9),
-             size = 1.2) + 
+             position = position_dodge(0.9),
+             size = 1) + 
   scale_fill_manual(NULL, values = c("gray70", "lightblue2")) +
   scale_color_manual(NULL, values = c("black", "steelblue")) +
   scale_shape_manual(values = 4:6, guide = "none") +
   scale_y_continuous(labels = scales::percent, 
                      limits = c(NA, 1.1), breaks = seq(0,1,0.5)) +
-  labs(title = "FungaLight", x = bquote(H[2]*O[2]~(mM)), y = NULL) +
+  labs(title = "SYTO 9/PI", x = bquote(H[2]*O[2]~(mM)), y = NULL) +
   theme(legend.position = "inside",
         legend.position.inside = c(0.8, 0.9))
 
@@ -440,7 +414,7 @@ plot_grid(
   p.cfu + p.list + theme(axis.text.x = element_blank()),
   NULL,
   p.dye.side_by_side + p.list + theme(legend.position = "none"),
-  nrow = 3, rel_heights = c(1, 0.1, 1.12)
+  nrow = 3, rel_heights = c(0.85, 0.1, 1)
 )
 ggsave("../output/20250324-Ca-log-h2o2-CFU-FGL-compare.png",
        width = 2.5, height = 3)
@@ -476,11 +450,11 @@ ggsave("../output/20250324-Ca-perc-live-compare-three-methods.png",
 
 ## Statistical tests
 ```{r}
-tmp <- aov(p_live ~ Treatment, data = cfu_calc)
+tmp <- aov(p_live ~ Treatment, data = cfu_calc_ca)
 TukeyHSD(tmp)
 ```
 
-For p_live with FungaLight
+For p_live with SYTO 9/PI
 ```{r}
 tmp <- dye_based %>% 
   dplyr::filter(Treatment != "5C", Dye == "Both") %>%
@@ -488,7 +462,7 @@ tmp <- dye_based %>%
 TukeyHSD(tmp)
 ```
 
-For p_intermediate with FungaLight
+For p_intermediate with SYTO 9/PI
 ```{r}
 tmp <- dye_based %>% 
   dplyr::filter(Treatment != "5C", Dye == "Both") %>%
