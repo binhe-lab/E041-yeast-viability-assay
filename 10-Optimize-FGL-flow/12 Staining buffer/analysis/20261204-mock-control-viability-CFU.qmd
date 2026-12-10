@@ -1,0 +1,190 @@
+---
+title: "Count cells and CFU in different staining buffers"
+author:
+  - Hanxi Tang
+  - Bin He
+format:
+  html:
+    df-print: kable
+    toc: true
+    toc-depth: 4
+    code-fold: true
+    embed-resources: true
+date: "2023-12-18"
+---
+
+# Background
+When developing the SYTO 9/PI protocol, we noticed that even mock-treated cells showed a significant population of "dead-like" cells based on the fluorescence pattern. We hypothesized that the staining buffer may cause staining pattern artefacts. Our initial assays were done with deionized water used as the staining buffer. Hanxi tested four different buffers, including water, 1xPBS, 0.85% saline and SC media. To confirm that the mock-treated cells are close to 100% viable, Hanxi collected these cells (from exponential culture), removed the media and diluted them in the four different buffers, and plated them on SC plates to measure CFU. To calculate % viability, she used flow cytometry to count the number of cells in the same resuspension used for plating. This analysis first gates the cell population to provide a cell count, and then compares the cell count to the CFU count to calculate % viability.
+
+# Method
+- Grow Cg yH181 colonies to mid-log from overnight culture  
+- measure OD to normalize to 0.25 before growth  
+- Accepted mid-log OD range = 0.14-0.2 (x7)  
+- Centrifuge 600ul to collect cells  
+- Resuspend in the different buffers:
+    Saline (x2), PBS, SC, water
+    > I assume the (x2) means she did two replicates, not 2x concentration (HBZ)
+    
+- Dilute to OD = 0.2, then dilute 1000x, plate 50 ul on SC plate  
+- Ran 400 uL from the same diluted solution through the Flow cytometer to get a cell count
+
+```{r}
+#| label: setup
+#| message: false
+require(tidyverse)
+require(flowCore)
+require(flowClust)
+require(openCyto)
+require(ggcyto)
+require(cowplot)
+#require(ggrdiges)
+```
+
+```{r}
+old <- theme_set(theme_minimal(base_size = 14) + panel_border(color = "gray20"))
+```
+
+# Import data
+> FCS files are stored in RDSS/user/flow cytometry, FCS is read and write into an input tsv table. The tsv file is avaliable from the Input folder.
+
+```{r}
+# use relative path to make it easier for collaboration
+data.path = "../input/20240506-08_cell_count/"
+dat0 <- read.flowSet(path = data.path, pattern = "*.fcs",
+                     transformation = FALSE,  # the original values are already linearized. 
+                     emptyValue = FALSE,  alter.names = TRUE,   # change parameter names to R format
+                     column.pattern = ".H|FSC|SSC") # only load the height variables for the fluorescent parameters
+```
+
+Simplify the sample names
+
+```{r}
+oriNames <- sampleNames(dat0)
+tmp <- str_split(oriNames, pattern = "[ _]+", simplify = TRUE)[,c(1, 6)]
+colnames(tmp) <- c("Date", "Buffer")
+levels_buffer <- c("Saline" = "sa.fcs", "PBS" = "pbs.fcs", "Water" = "water.fcs", "SC" = "sc.fcs")
+sample <- data.frame(tmp) %>% 
+  mutate(
+    Date = mdy(Date),
+    Buffer = fct_recode(tolower(Buffer), !!!levels_buffer),
+    name = paste(format(Date, "%Y%m%d"), Buffer, sep = "_")
+  )
+rownames(sample) <- oriNames
+sample <- merge(sample, keyword(dat0, keyword = "$VOL"),
+                by = "row.names", sort = FALSE) |> 
+  column_to_rownames("Row.names") |>
+  rename(Volume = "$VOL") |> relocate(name, .after = last_col()) |> 
+  mutate(Volume = as.numeric(Volume) / 1000) # convert to uL
+dat <- dat0 # make a copy
+pData(dat) <- sample
+
+print(pData(dat))
+write_tsv(pData(dat), file = "../input/20240510-buffer-count-raw-data-ht.tsv")
+```
+
+# Gatting for Singlets
+>The following gaphing steps are used to gate singlets by FSC and SSC values. Only singlets are included in analysis.
+
+## Load all gates from specification file
+```{r}
+source("../script/20261205-count-cell-flow-gate-specification.R")
+```
+
+> Gate for outlier 
+
+```{r}
+ggcyto(dat[5], aes(x = FSC.H, y = SSC.H), subset = "root") +
+  geom_hex(bins = 50) + geom_gate(outlier.gate) + facet_wrap(~name, ncol = 2) + ggcyto_par_set(limits = "instrument")
+```
+Add gate to GS
+```{r}
+gs <- GatingSet(dat) # create a GatingSet
+gs_pop_add(gs, outlier.gate, parent = "root")
+recompute(gs)
+```
+
+> Gate for singlets
+
+Note that we won't be excluding the multilets in this analysis. In fact, counting them as singlets would still underestimate the amount of cells in the plated portion.
+
+```{r}
+#| fig-width: 4
+#| fig-height: 4
+scPars <- ggcyto_par_set(limits = list(x = c(0,1e6), y = c(30,300)))
+ex <- Subset(dat[[5]], outlier.gate)
+ggcyto(ex, aes(x = FSC.H, y = FSC.W)) + geom_hex(bins = 50) + geom_gate(singlet.gate) + geom_stats() + scPars
+```
+
+
+Add this gate to the gatingSet
+```{r}
+gs_pop_add(gs, singlet.gate, parent = "-outlier", name = "singlet")
+recompute(gs)
+```
+
+# Count cells
+```{r}
+gated_stats <- gs_pop_get_stats(gs) %>% 
+  as_tibble() |> 
+  mutate(pop = gsub(".*/", "", pop), pop = gsub("-outlier", "cells", pop)) |>  
+  pivot_wider(names_from = pop, names_prefix = "n_", values_from = count)
+cell_count <- full_join(
+  gated_stats, rownames_to_column(sample, "sample"),
+  by = "sample"
+)
+
+write_tsv(cell_count, file = "../output/20240510-mock-control-cell-count.tsv")
+cell_count |> select(Date, Buffer, Total = n_root, Cells = n_cells, Volume)
+```
+
+> Note that 2024-05-06 Water has an unusually high number of analyzed "cell" particles, while the corresponding CFU is very similar to the other days in water. My best guess is that the flow result may have some errors. For this analysis we will exclude it, but all raw data are still available and including it doesn't change the overall conclusion.
+
+# Calculate viability
+
+```{r}
+cfu_count <- read_tsv("../input/20240510-mock-control-CFU-raw.tsv") |> 
+  mutate(Date = mdy(Date), 
+         Buffer = fct_recode(tolower(Buffer), 
+                             Saline = "saline", SC = "sc", Water = "water", PBS = "pbs"),
+         name = paste(format(Date, "%Y%m%d"), Buffer, sep = "_")) |> 
+  select(Date, Buffer, CFU = Total, name)
+
+combined_data <- full_join(
+  cfu_count,
+  # 400 uL analyzed on flow, 50 ul plated, so 8x difference
+  cell_count |> dplyr::filter(name != "20240506_Water") |>
+    select(Date, Buffer, Plated_cells = n_cells / 8, Volume)
+) |> mutate(p_viable = CFU * 8 / Plated_cells)
+
+write_tsv(combined_data, file = "../output/20240510-mock-control-viability.tsv")
+```
+
+# Plot results
+```{r}
+combined_data %>% 
+  ggplot(aes(x = Buffer, y = p_viable))  + 
+  geom_bar(stat = "summary", fun = "mean", fill = "lightgreen", alpha = 0.7) +
+  geom_point(size = 3, position = position_jitter(0.05)) + 
+  labs(x = "Staining Buffer", y = "CFU / Plated cells count") +
+  theme_cowplot(font_size = 18) 
+
+ggsave("../output/20240510-mock-control-viability-plot.png",
+       width = 4, height = 4)
+```
+
+# Statistical test
+We would like to determine if in any of the buffers the estimated viability is significantly lower than 1. We will use a one-sided t-test to compare the mean viability to 1 for each buffer
+```{r}
+combined_data |> 
+  dplyr::filter(!is.na(p_viable)) |> 
+  group_by(Buffer) |> 
+  summarise(
+    n = n(),
+    mean_value = mean(p_viable),
+    p_raw = t.test(p_viable, mu = 1, alternative = "less")$p.value,
+    .groups = "drop"
+  ) |> 
+  mutate(p_holm = p.adjust(p_raw, method = "holm"))
+
+```
+
