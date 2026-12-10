@@ -7,6 +7,7 @@ date: 2024-03-22
 date-modified: today
 format:
   html:
+    df-print: paged
     toc: true
     toc-depth: 4
     code-fold: true
@@ -611,6 +612,42 @@ cfu_dye %>%
   mutate(
     across(where(is.numeric), ~ signif(.x, 2))
   )
+```
+Instead of using Tukey's HSD, which adjusts the P-value for all pairwise comparisons, we can also use the Dunnett's test to compare all treatments to the control (0 mM) condition.
+
+```{r}
+cfu_dye %>% 
+  ungroup() %>% 
+  dplyr::filter(Treatment != "5C") %>% 
+  mutate(Treatment = fct_inseq(Treatment)) %>% 
+  select(Treatment, Method, p_live) %>% 
+  nest(data = c(Treatment, p_live)) %>% 
+  mutate(
+    fit = map(data, \(df) lm(p_live ~ Treatment, data = df)),
+    posthoc = map(fit, \(model) 
+                  multcomp::glht(model, 
+                                 linfct = multcomp::mcp(Treatment = "Dunnett"),
+                                 alternative = "less")),
+    tidied = map(posthoc, broom::tidy)
+  ) %>% 
+  unnest(tidied) %>% 
+  select(Method, contrast, diff = estimate, statistic, Padj = adj.p.value) |> 
+  # print the numeric columns showing two significant digits
+  mutate(
+    across(where(is.numeric), ~ signif(.x, 3))
+  )
+```
+
+Compare the p_live estimates between the four methods for the 100 mM H2O2 treated group. Didn't correct for multiple comparison as we are mianly interested in three compariosn
+
+
+```{r}
+tmp <- ungroup(cfu_dye) %>% 
+  dplyr::filter(Treatment == "100") %>% 
+  select(Date, Method, p_live) |> 
+  arrange(Date)
+
+pairwise.t.test(tmp$p_live, tmp$Method, p.adjust.method = "holm")
 ```
 
 ---
