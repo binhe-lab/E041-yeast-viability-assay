@@ -1,8 +1,12 @@
 ---
-title: "Apply FungaLight to AmpB-treated C. glabrata cells"
-author: Hanxi Tang, Bin He
+title: "Apply SYTO 9/PI to AmpB-treated C. glabrata cells"
+author: "Hanxi Tang, Bin He"
 date: "2025-03-31 (updated `r Sys.time()`)"
 output:
+  html_document:
+    toc: true
+    toc_depth: '4'
+    df_print: paged
   html_notebook:
     toc: true
     toc_depth: 4
@@ -25,7 +29,7 @@ old <- theme_set(theme_minimal(base_size = 14) + panel_border(color = "gray20"))
 ```
 
 # Goal
-The goal is to test FungaLight's applicability to antifungal-treated _C. glabrata_ cells.
+The goal is to test SYTO 9/PI's applicability to antifungal-treated _C. glabrata_ cells.
 
 # Data
 This is the flow cytometry data for post  stained with PI+SYTO9, and run through flow cytometry (details in ELN), and plated for CFU. 
@@ -67,7 +71,7 @@ write_tsv(pData(dat), file = "../input/20240325-Cg-AmpB-FGL-sample.tsv")
 # Gatting strategies {.tabset}
 ## Load all gates from specification file
 ```{r}
-source("../../../00-Shared/01-script/20250206-FGL-flow-gate-specification-Cg.R")
+source("../../../00-Shared/01-script/20250206-FGL-flow-gate-specification.R")
 ```
 
 ## Gatting for Singlets
@@ -141,13 +145,16 @@ for(date in unique(sample$Date)){
     labs(title = paste0("Date: ", date)) +
     facet_wrap(~ Treatment, ncol = 4) +# scPars +
     p.axis
+  
+  p <- as.ggplot(p)
+  class(p) <- setdiff(class(p), "ggcyto")
   print(p)
 }
 ```
 
 Add this gate to the gatingSet
 
-```{r eval=FALSE, include=FALSE}
+```{r}
 gs_pop_add(gs, live.gate.AmpB, parent = "singlet", name = "live")
 recompute(gs)
 ```
@@ -165,13 +172,15 @@ for(date in unique(sample$Date)){
     labs(title = paste0("Date: ", date)) +
     facet_wrap(~ fct_inseq(Treatment), nrow = 2) + 
     scPars + p.axis
+  p <- as.ggplot(p)
+  class(p) <- setdiff(class(p), "ggcyto")
   print(p)
 }
 ```
 
 Add this gate to the gatingSet
 
-```{r eval=FALSE, include=FALSE}
+```{r}
 gs_pop_add(gs, inter.gate.AmpB, parent = "singlet", name = "intermediate")
 recompute(gs)
 ```
@@ -190,13 +199,15 @@ for(date in unique(sample$Date)){
     labs(title = paste0("Date: ", date)) +
     facet_wrap(~ fct_inseq(Treatment), nrow = 2) + 
     scPars + p.axis
+  p <- as.ggplot(p)
+  class(p) <- setdiff(class(p), "ggcyto")
   print(p)
 }
 ```
 
 Add this gate to the gatingSet
 
-```{r eval=FALSE, include=FALSE}
+```{r}
 gs_pop_add(gs, dead.gate.AmpB, parent = "singlet", name = "dead")
 recompute(gs)
 ```
@@ -209,7 +220,7 @@ scPars <- ggcyto_par_set(limits = list(x = c(0,10^5.5), y = c(0,10^4.5)))
 
 p <- ggcyto(gs[with(pData(gs), Date == "032924" & Treatment != "0.02")], 
             aes(x = BL1.H, y = BL3.H), subset = "singlet") + 
-  geom_hex(bins = 128) + 
+  geom_hex(aes(fill = after_stat(ndensity)), bins = 128) + 
   geom_gate(live.gate.AmpB, colour = "gray20") + 
   geom_gate(inter.gate.AmpB, colour = "steelblue3") + 
   #geom_gate(dead.gate.AmpB, colour = "orange2") + 
@@ -219,7 +230,9 @@ p <- ggcyto(gs[with(pData(gs), Date == "032924" & Treatment != "0.02")],
   scPars + p.axis +
   theme(plot.title = element_blank(), axis.title = element_blank(),
         strip.text = element_text(size = rel(0.8)))
-p
+p <- as.ggplot(p)
+class(p) <- setdiff(class(p), "ggcyto")
+print(p)
 
 ggsave("../output/20250401-Cg-AmpB-FGL-representative-plot.png", 
        height = 2, width = 8)
@@ -244,7 +257,10 @@ p1 <- ggcyto(gs, aes(x = FSC.H), subset = "singlet") +
   scale_x_continuous(labels = mult_format(), name = "FSC.H x 10000") +
   facet_wrap(~.) + labs(title = NULL, y = "Amphotericin B (ng/mL)") +
   theme(strip.text = element_blank())
-p1
+
+p1 <- as.ggplot(p1)
+class(p1) <- setdiff(class(p1), "ggcyto")
+print(p1)
 ggsave("../output/20250401-Cg-AmpB-cell-size-distribution-compare.png",
        width = 3, height = 4)
 ```
@@ -299,9 +315,9 @@ cfu_calc <- cfu_raw %>%
 write_tsv(cfu_calc, file = "../output/20250325-Cg-AmpB-cfu-estimate.tsv")
 ```
 
-## Calculate survival from FungaLight
+## Calculate survival from SYTO 9/PI
 
-For FungaLight, we will calculate the percent live, intermediate and dead events.
+For SYTO 9/PI, we will calculate the percent live, intermediate and dead events.
 ```{r}
 dye_based <- gated_freq %>% 
   # record the total number of events as the count of singlets
@@ -325,7 +341,7 @@ Combine the dye based results with cfu
 ```{r}
 cfu_dye <- bind_rows(
   CFU = select(cfu_calc, Date, Treatment, p_live),
-  FungaLight = select(dye_based, Date, Treatment, starts_with("p")),
+  FGL = select(dye_based, Date, Treatment, starts_with("p")),
   .id = "Method"
 )
 ```
@@ -337,9 +353,7 @@ p.cfu <- cfu_calc %>%
   dplyr::filter(Treatment != "0.02") %>%
   ggplot(aes(x = Treatment, y = p_live)) +
   geom_bar(stat = "summary", fun = "mean", fill = "gray70", width = 0.8) +
-  geom_point(aes(shape = as.character(Date)), 
-             position = position_jitter(0.1),
-             size = 1.5) + 
+  geom_point(aes(shape = as.character(Date)), size = 1.2) + 
   scale_shape_manual(values = 4:7, guide = "none") +
   scale_y_continuous(labels = scales::percent, 
                      limits = c(NA, 1.05), breaks = seq(0,1,0.5)) +
@@ -354,7 +368,7 @@ p.cfu <- cfu_calc %>%
 p.cfu
 ggsave("../output/20250401-Cg-AmpB-CFU.png", width = 3.5, height = 1.8)
 ```
-### FungaLight
+### SYTO 9/PI
 ```{r}
 p.dye.side_by_side <- dye_based %>% 
   dplyr::filter(Treatment != "0.02") %>%
@@ -362,20 +376,19 @@ p.dye.side_by_side <- dye_based %>%
   pivot_longer(cols = c(p_live, p_intermediate), 
                names_to = "par", values_to = "perc") %>% 
   mutate(par = factor(par, levels = c("p_live", "p_intermediate"),
-                      labels = c("% live", "% intermediate"))) %>% 
+                      labels = c("% live", "% damaged"))) %>% 
   ggplot(aes(x = fct_inseq(Treatment), y = perc, group = par)) +
   geom_bar(aes(fill = par), position = position_dodge(0.9),
            stat = "summary", fun = "mean", width = 0.8) +
   geom_point(aes(shape = as.character(Date), color = par), 
-             position = position_jitterdodge(jitter.width = 0.1,
-                                             dodge.width = 0.9),
+             position = position_dodge(0.9),
              size = 1.2) + 
   scale_fill_manual(NULL, values = c("gray70", "lightblue2")) +
   scale_color_manual(NULL, values = c("black", "steelblue")) +
   scale_shape_manual(values = 4:7, guide = "none") +
   scale_y_continuous(labels = scales::percent, 
                      limits = c(NA, 1.05), breaks = seq(0,1,0.5)) +
-  labs(title = "FungaLight", x = "AmpB (ng/mL)", y = NULL) +
+  labs(title = "SYTO 9/PI", x = "AmpB (ng/mL)", y = NULL) +
   theme(
     plot.title = element_text(size = rel(0.8), hjust = 0.5,
                               margin = margin(b = 2)),
@@ -417,14 +430,14 @@ tmp <- cfu_dye %>%
   dplyr::filter(!Treatment %in% c("0", "0.02")) # remove mock and 0.02 ng/mL
 # removing mock because CFU for mock is used to normalize the treatment groups
 
-p <- ggplot(tmp, aes(x = CFU, y = FungaLight)) + 
+p <- ggplot(tmp, aes(x = CFU, y = FGL)) + 
   geom_abline(slope = 1, intercept = 0, linetype = 2,
               color = "gray20", linewidth = 0.5) +
   geom_point(aes(color = Treatment), size = 2) +
   scale_color_viridis_d("AmpB (ng/mL)", option = "D", begin = 0.2) +
   scale_x_continuous(labels = scales::percent, 
                      limits = c(NA, 1.05), breaks = seq(0,1,0.25)) +
-  scale_y_continuous(labels = scales::percent, 
+  scale_y_continuous(name = "SYTO 9/PI", labels = scales::percent,
                      limits = c(NA, 1.05), breaks = seq(0,1,0.25)) +
   theme(
     legend.title = element_text(size = rel(0.8)),
@@ -446,8 +459,8 @@ tmp <- cfu_dye %>%
   dplyr::filter(!Treatment %in% c("0", "0.02")) # remove mock and 0.02 ng/mL
 
 corr_p_live = c(
-  Pearson = cor(tmp$CFU, tmp$FungaLight, method = "pearson"),
-  Spearmann = cor(tmp$CFU, tmp$FungaLight, method = "spearman")
+  Pearson = cor(tmp$CFU, tmp$FGL, method = "pearson"),
+  Spearmann = cor(tmp$CFU, tmp$FGL, method = "spearman")
 )
 
 print(corr_p_live)
@@ -458,7 +471,7 @@ tmp <- aov(p_live ~ Treatment, data = dplyr::filter(cfu_calc, Treatment != "0.02
 TukeyHSD(tmp)
 ```
 
-For p_live with FungaLight
+For p_live with SYTO 9/PI
 ```{r}
 tmp <- dye_based %>% 
   dplyr::filter(Treatment != "0.02") %>%
@@ -466,14 +479,14 @@ tmp <- dye_based %>%
 TukeyHSD(tmp)
 ```
 
-For p_intermediate with FungaLight
+For p_intermediate with SYTO 9/PI
 ```{r}
 tmp <- dye_based %>% 
   dplyr::filter(Treatment != "0.02") %>%
   aov(p_intermediate ~ fct_inseq(Treatment), data = .)
 TukeyHSD(tmp)
 ```
-For p_dead with FungaLight
+For p_dead with SYTO 9/PI
 ```{r}
 tmp <- dye_based %>% 
   dplyr::filter(Treatment != "0.02") %>%
