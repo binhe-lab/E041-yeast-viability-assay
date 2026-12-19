@@ -1,0 +1,767 @@
+---
+title: "Cell size and SYTO 9/PI fluorescence in S. cerevisiae"
+author:
+  - Bin He
+  - Jinye Liang
+format:
+  html:
+    code-fold: true
+    embed-resources: true
+    df-print: kable
+date: "2023-12-18"
+date-modified: last-modified
+date-format: "YYYY-MM-DD HH:mm"
+---
+
+# Background
+This notebook analyzes SYTO 9/PI flow cytometry for *Saccharomyces cerevisiae* across H₂O₂ doses and compares live and damaged fractions before and after cell size normalization. It gates outlier events using forward and side scatter and selects singlets using forward scatter height and width. Sample filenames supply the dose, stain and experiment date. Scatter plots and density plots describe the relationship between scatter and fluorescence and how forward scatter varies by dose.
+
+```{r}
+#| label: setup
+#| message: false
+library(tidyverse)
+library(flowCore)
+library(flowClust)
+library(openCyto)
+library(ggcyto)
+library(cowplot)
+require(ggridges)
+library(RColorBrewer)
+#library(sp)
+```
+
+```{r}
+old <- theme_set(theme_minimal(base_size = 14) + panel_border(color = "gray20"))
+```
+# Import data
+
+> Raw FCS files are stored in RDSS/user/Hanxi/flow cytometry. Copies are stored in the `30-Extended-across-species-stress/31-apply-to-two-species-H2O2` folder. Symbolic links to those two folders were created in the `input` folder of this analysis. The `read.flowSet()` function loads the FCS files into a flowSet object, which is a list of flowFrame objects. Each flowFrame contains the events and parameters for one sample.
+
+```{r}
+# use relative path to make it easier for collaboration
+data.path = "../input/20240225-28_Log_Correlation_Sc_FGL"
+dat0 <- read.flowSet(path = data.path, transformation = FALSE,  # the original values are already linearized. 
+                     emptyValue = FALSE,  alter.names = TRUE,   # change parameter names to R format
+                     column.pattern = ".H|FSC|SSC") # only load the height variables for the fluorescent parameters
+```
+
+Simplify the sample names
+
+```{r}
+oriNames <- sampleNames(dat0)
+tmp <- str_split(oriNames, pattern = "[ _]+", simplify = TRUE)[,c(1, 7, 8)]
+colnames(tmp) <- c("Date", "Treatment", "Dye") 
+sample <- data.frame(tmp) %>% 
+  mutate(
+    Dye = ifelse(Dye == "p.fcs", "PI", ifelse(Dye == "b.fcs", "Both", Dye)), 
+    Treatment = factor(Treatment, levels = c(0, "5C", 0.6, 6, 1000)))
+rownames(sample) <- oriNames
+pData(dat0) <- sample
+# Keep the full import in dat0 and analyze only dual-stained samples.
+dat_both <- dat0[pData(dat0)$Dye == "Both"]
+pData(dat_both)
+```
+
+
+# Gating for singlets
+>The following gaphing steps are used to gate singlets by FSC and SSC values. Only singlets are included in analysis.
+
+>Gate for outlier 
+
+```{r}
+outlier.gate <- rectangleGate(filterId = "-outlier", "FSC.H" = c(1.2e5, 1e6), "SSC.H" = c(1e2, 1e6))
+ggcyto(dat_both[1], aes(x = FSC.H, y = SSC.H), subset = "root") +
+  geom_hex(bins = 64) + geom_gate(outlier.gate) + facet_wrap(~name, ncol = 2) + ggcyto_par_set(limits = "instrument")
+```
+Add gate to GS
+```{r}
+gs <- GatingSet(dat_both) # create a GatingSet
+gs_pop_add(gs, outlier.gate, parent = "root")
+recompute(gs)
+```
+
+>Gate for singlets
+
+```{r}
+#| fig-width: 4
+#| fig-height: 4
+scPars <- ggcyto_par_set(limits = list(x = c(0,1e6), y = c(30,300)))
+ex <- Subset(dat_both[[1]], outlier.gate)
+polygon <- matrix(c(1e5, 1e5, 1e6, 1e6, 
+                    60, 105, 135,60), ncol = 2)
+colnames(polygon) <- c("FSC.H", "FSC.W")
+singlet.gate <- polygonGate(filterId = "singlet", .gate = polygon)
+ggcyto(ex, aes(x = FSC.H, y = FSC.W)) + geom_hex(bins = 128) + geom_gate(singlet.gate) + geom_stats() + scPars
+```
+
+
+Add this gate to the gatingSet
+```{r}
+gs_pop_add(gs, singlet.gate, parent = "-outlier", name = "singlet")
+recompute(gs)
+```
+# Analysis
+
+
+## Exploratory plots
+Created by JY, modified by HBZ, 2026-12-13
+
+Visualize cell size parameters with Fluorescence
+
+```{r}
+#removes outlier
+filtered_outlier <- Subset(dat_both[[1]],outlier.gate)
+
+#filter for singlet
+filtered_singlets <- Subset(filtered_outlier, singlet.gate)
+
+#Convert to dataframe
+df1 <- as.data.frame(exprs(filtered_singlets))
+sampleNames(dat_both)[1]
+
+plot_scatter <- function(data, x_var, y_var, color, x_label, y_label, title) {
+  ggplot(data, aes(x = .data[[x_var]], y = .data[[y_var]])) +
+    geom_point(color = color, alpha = 0.5) +
+    stat_smooth(method = "lm", color = "yellow3", se = FALSE, 
+                linewidth = 2, linetype = 2) +
+    scale_y_log10() +
+    scale_x_log10() +
+    ggtitle(title) +
+    xlab(x_label) +
+    ylab(y_label) +
+    theme_minimal(base_size = 16)
+}
+
+# visualize the gated distribution
+p1 = plot_scatter(df1, "FSC.H", "BL1.H", "darkgreen", "FSC.H (Cell Size)", "BL1.H (GFP Intensity)", "FSC.H vs BL1.H")
+
+#plot_scatter(df1, "SSC.H", "BL1.H", "lightgreen", "SSC.H (Cell Granularity)", "BL1.H (GFP Intensity)", "SSC.H vs BL1.H")
+
+p2 = plot_scatter(df1, "FSC.H", "BL3.H", "darkred", "FSC.H (Cell Size)", "BL3.H (GFP Intensity)", "FSC.H vs BL3.H")
+
+plot_grid(p1, p2, nrow = 1, align = 'hv')
+#plot_scatter(df1, "SSC.H", "BL3.H", "red2", "SSC.H (Cell Granularity)", "BL3.H (GFP Intensity)", "SSC.H vs BL3.H")
+```
+
+> examine FSC.H distribution in a sample dataset
+
+```{r}
+ggplot(df1,aes(x = FSC.H)) +
+  geom_density(fill = "darkgreen", alpha = 0.5) +
+  scale_x_continuous(name = "FSC.H x10,000",
+                     breaks = seq(0,1000000, by = 250000), # set custom tick marks
+                     labels = seq(0,100, by = 25)) + # convert original values to a scale of 0 - 100
+  labs(title = sampleNames(dat_both)[1], y = "Density") +
+  theme_minimal()
+
+```
+
+
+## Effect of H2O2 dose on FSC.H distribution
+
+Extract the singlet events data
+```{r}
+# Extract singlets from all samples
+gated_data <- gs_pop_get_data(gs, "singlet") %>%
+  ggplot2::fortify() %>%
+  as_tibble() %>%
+  dplyr::filter(Treatment != "5C") %>%
+  rename(H2O2_conc = Treatment) %>%
+  mutate(
+    FSC.H_scaled = FSC.H / 10000,
+    H2O2_conc = factor(H2O2_conc, levels = c(0, 0.6, 6, 1000)),
+    Dye = fct_recode(Dye, "SYTO 9/PI" = "Both"))
+```
+
+Estimate the fluorescence scaling exponent for each date, dye, channel and
+H₂O₂ dose. Each log–log fit includes singlets with positive FSC.H and positive
+fluorescence in the channel being analyzed. The column `n` counts those events.
+
+```{r}
+fsc_slopes <- gated_data %>%
+  pivot_longer(c(BL1.H, BL3.H), names_to = "Channel", values_to = "signal") %>%
+  dplyr::filter(FSC.H > 0, signal > 0) %>%
+  group_by(Date, Dye, Channel, H2O2_conc) %>%
+  summarise(
+    n = n(),
+    slope = coef(lm(log10(signal) ~ log10(FSC.H)))[[2]],
+    R_squared = cor(log10(signal), log10(FSC.H))^2,
+    .groups = "drop"
+  )
+
+fsc_slopes
+```
+
+Dashed lines mark the proposed exponents of 1.2 for green and 0.8 for red.
+Each symbol represents one experimental date.
+
+```{r}
+#| fig-width: 8
+#| fig-height: 6
+slope_references <- tibble(
+  Channel = c("BL1.H", "BL3.H"),
+  exponent = c(1.2, 0.8)
+)
+
+p_slopes <- fsc_slopes %>%
+  mutate(Replicate = format(mdy(str_pad(Date, 6, pad = "0")), "%b %d")) %>%
+  ggplot(aes(H2O2_conc, slope)) +
+  geom_hline(data = slope_references, aes(yintercept = exponent),
+             linetype = "dashed", color = "gray35") +
+  geom_point(aes(color = Replicate, shape = Replicate),
+             position = position_dodge(width = 0.45), size = 2.6) +
+  facet_grid(Channel ~ Dye, labeller = labeller(
+    Channel = c("BL1.H" = "Green (BL1.H)", "BL3.H" = "Red (BL3.H)")
+  )) +
+  scale_color_manual(values = c("#0072B2", "#D55E00", "#009E73")) +
+  labs(x = expression(H[2]*O[2]~(mM)), y = "Estimated log–log slope") +
+  theme(legend.position = "bottom")
+
+p_slopes
+```
+
+> Create the density plot
+
+```{r}
+p_density <- 
+ggplot(gated_data, aes(x = FSC.H_scaled, y = factor(H2O2_conc), fill = ..density..)) +
+  geom_density_ridges(scale = 2, alpha = 0.8, color = "black", fill = "green4") +
+  facet_grid(rows = vars(Date), cols = vars(Dye), scales = "free_y", space = "free_y") +
+  scale_x_continuous(limits = c(0, 100), breaks = seq(25, 100, by = 25)) +
+  #theme_minimal(base_size = 14) +
+  labs(x = "FSC.H x 10,000", y = "H2O2 [mM]") +
+  theme(
+    strip.text = element_text(size = 14, face = "bold")
+  )
+
+p_density
+#save
+#ggsave("../output/Sc_Both_vs_PI_d040425.png", plot = plot, width = 10, height = 8, dpi = 300)
+
+```
+
+> Test for treatment effect on FSC.H distribution
+
+```{r}
+size_stats <- gated_data %>%
+  group_by(Date, H2O2_conc, Dye) %>%
+  summarise(
+    n = n(),
+    median_FSC = median(FSC.H),
+    IQR_FSC = IQR(FSC.H),
+    q10 = quantile(FSC.H, 0.1),
+    q90 = quantile(FSC.H, 0.9),
+    .groups = "drop"
+  )
+```
+
+Statistical tests
+```{r}
+fit_size <- lm(
+  log10(median_FSC) ~ Date + H2O2_conc,
+  data = size_stats
+)
+
+anova(fit_size)
+
+dunnett_size <- multcomp::glht(
+  fit_size,
+  linfct = multcomp::mcp(H2O2_conc = "Dunnett")
+)
+
+summary(dunnett_size)
+#confint(dunnett_size)
+```
+
+## Cell size normalization {#sec-normalization}
+Use the median of the three mock sample medians as a common FSC.H reference.
+Both channels use exponent 1.2. Each row retains the same singlet before and
+after rescaling.
+
+```{r}
+mock_reference <- size_stats %>%
+  dplyr::filter(H2O2_conc == "0") %>%
+  summarise(reference = median(median_FSC)) %>%
+  pull(reference)
+
+mock_reference
+
+norm_data <- gated_data %>%
+  mutate(
+    Date = mdy(str_pad(Date, 6, pad = "0")),
+    size_factor = (mock_reference / FSC.H)^1.2,
+    nGFP = BL1.H * size_factor,
+    nRFP = BL3.H * size_factor
+  )
+```
+
+## Live and damaged singlets
+
+Use the *S. cerevisiae* gates from the extended species analysis in `30-extend-across-species-stress`. For this first comparison, the normalized gates use the same vertices as the raw gates. Edit the two normalized copies below to assess alternative boundaries.
+
+```{r}
+source("../../30-Extend-across-species-stress/31-apply-to-two-species-H2O2/script/20250206-FGL-flow-gate-specification.R",
+       local = TRUE)
+live.gate.norm <- live.gate.sc
+inter.gate.norm <- inter.gate.sc
+
+# Match the channel names expected by the gates for both versions.
+raw_frame <- flowFrame(cbind(BL1.H = norm_data$BL1.H, BL3.H = norm_data$BL3.H))
+norm_frame <- flowFrame(cbind(BL1.H = norm_data$nGFP, BL3.H = norm_data$nRFP))
+
+norm_data <- norm_data %>%
+  mutate(
+    live_raw = raw_frame %in% live.gate.sc,
+    damaged_raw = raw_frame %in% inter.gate.sc,
+    live_norm = norm_frame %in% live.gate.norm,
+    damaged_norm = norm_frame %in% inter.gate.norm
+  )
+
+# Subtraction is valid only when the two gates are mutually exclusive.
+stopifnot(!any(norm_data$live_raw & norm_data$damaged_raw),
+          !any(norm_data$live_norm & norm_data$damaged_norm))
+
+gate_summary <- norm_data %>%
+  group_by(Date, H2O2_conc) %>%
+  summarise(
+    singlets = n(),
+    across(c(live_raw, live_norm, damaged_raw, damaged_norm), mean),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    dead_raw = 1 - live_raw - damaged_raw,
+    dead_norm = 1 - live_norm - damaged_norm,
+    live_change = 100 * (live_norm - live_raw),
+    damaged_change = 100 * (damaged_norm - damaged_raw)
+  )
+```
+
+## Inspect the gates
+
+Each row shows one dose. Labels give the percentage of all singlets inside
+the outlined gate. The panels share axes and a hexagon count scale within
+each figure. Gate membership is calculated on the linear fluorescence scale.
+
+```{r}
+plot_events <- bind_rows(
+  norm_data %>% mutate(Date, H2O2_conc, Version = "Raw", green = BL1.H,
+                       red = BL3.H, .keep = "none"),
+  norm_data %>% mutate(Date, H2O2_conc, Version = "Normalized", green = nGFP,
+                       red = nRFP, .keep = "none")
+) %>%
+  mutate(Version = factor(Version, levels = c("Raw", "Normalized")))
+
+gate_percent <- gate_summary %>%
+  pivot_longer(c(live_raw, live_norm, damaged_raw, damaged_norm),
+               names_to = c("Population", "Version"), names_sep = "_",
+               values_to = "fraction") %>%
+  mutate(
+    Version = factor(Version, levels = c("raw", "norm"),
+                     labels = c("Raw", "Normalized")),
+    Population = str_to_title(Population)
+  )
+
+# Draw straight edges in linear coordinates before the logicle transform.
+gate_outline <- function(gate) {
+  vertices <- gate@boundaries
+  vertices <- rbind(vertices, vertices[1, ])
+  t <- seq(0, 1, length.out = 501)
+  map_dfr(seq_len(nrow(vertices) - 1), function(i) {
+    tibble(green = (1 - t) * vertices[i, 1] + t * vertices[i + 1, 1],
+           red = (1 - t) * vertices[i, 2] + t * vertices[i + 1, 2])
+  })
+}
+
+plot_gate <- function(day, population, raw_gate, norm_gate) {
+  outlines <- bind_rows(Raw = gate_outline(raw_gate),
+                        Normalized = gate_outline(norm_gate), .id = "Version") %>%
+    mutate(Version = factor(Version, levels = c("Raw", "Normalized")))
+  labels <- gate_percent %>%
+    dplyr::filter(Date == day, Population == population)
+
+  plot_events %>%
+    dplyr::filter(Date == day) %>%
+    ggplot(aes(green, red)) +
+    geom_hex(bins = 80) +
+    ggcyto::ggcyto_par_default()$hex_fill +
+    #scale_fill_viridis_c(trans = "sqrt", name = "Events") +
+    geom_path(data = outlines, colour = "#D94801", linewidth = 0.8) +
+    geom_label(data = labels, aes(x = 50, y = 1e5,
+               label = scales::percent(fraction, accuracy = 0.1)), size = 3.5) +
+    scale_x_logicle(breaks = c(100, 1000, 10000, 100000)) +
+    scale_y_logicle(breaks = c(100, 1000, 10000, 100000)) +
+    facet_grid(H2O2_conc ~ Version, labeller = labeller(
+      H2O2_conc = function(x) paste(x, "mM"))) +
+    labs(title = paste(population, "gate |", day), fill = "Events",
+         x = "Green fluorescence", y = "Red fluorescence")
+}
+```
+
+::: {.panel-tabset}
+
+### Feb 25
+
+```{r}
+#| fig-width: 8
+#| fig-height: 10
+plot_gate(as.Date("2024-02-25"), "Live", live.gate.sc, live.gate.norm)
+plot_gate(as.Date("2024-02-25"), "Damaged", inter.gate.sc, inter.gate.norm)
+```
+
+### Feb 26
+
+```{r}
+#| fig-width: 8
+#| fig-height: 10
+plot_gate(as.Date("2024-02-26"), "Live", live.gate.sc, live.gate.norm)
+plot_gate(as.Date("2024-02-26"), "Damaged", inter.gate.sc, inter.gate.norm)
+```
+
+### Feb 28
+
+```{r}
+#| fig-width: 8
+#| fig-height: 10
+plot_gate(as.Date("2024-02-28"), "Live", live.gate.sc, live.gate.norm)
+plot_gate(as.Date("2024-02-28"), "Damaged", inter.gate.sc, inter.gate.norm)
+```
+
+:::
+
+## Paired comparisons by dose
+
+Percentages use all singlets from that date and dose. Change is normalized
+minus raw in percentage points (pp). The residual fraction classified as
+dead is stored in `dead_raw` and `dead_norm` in `gate_summary`.
+
+```{r}
+gate_summary %>%
+  arrange(H2O2_conc, Date) %>%
+  select(Date, H2O2_conc, singlets, live_raw, live_norm, live_change,
+         damaged_raw, damaged_norm, damaged_change) %>%
+  mutate(across(c(live_raw, live_norm, damaged_raw, damaged_norm),
+                ~ scales::percent(.x, accuracy = 0.01))) %>%
+  knitr::kable(digits = 2, col.names = c("Date", "mM", "Singlets", "Live raw",
+    "Live norm", "Δ pp", "Damaged raw", "Damaged norm", "Δ pp"))
+```
+
+```{r}
+#| fig-width: 9
+#| fig-height: 5
+ggplot(gate_percent, aes(Version, fraction, group = Date, colour = factor(Date))) +
+  geom_line() +
+  geom_point(size = 2) +
+  facet_grid(Population ~ H2O2_conc, labeller = labeller(
+    H2O2_conc = function(x) paste(x, "mM"))) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = NULL, y = "Singlets in gate", colour = "Date") +
+  theme(legend.position = "bottom", axis.text.x = element_text(size = 9))
+
+gate_summary %>%
+  pivot_longer(c(live_change, damaged_change), names_to = "Population",
+               values_to = "change") %>%
+  mutate(Population = recode(Population, live_change = "Live",
+                             damaged_change = "Damaged")) %>%
+  ggplot(aes(H2O2_conc, change, colour = factor(Date))) +
+  geom_hline(yintercept = 0, linetype = "dashed", colour = "gray40") +
+  geom_point(position = position_dodge(width = 0.45), size = 3) +
+  facet_wrap(~ Population) +
+  labs(x = expression(H[2]*O[2]~(mM)), y = "Change (percentage points)",
+       colour = "Date") +
+  theme(legend.position = "bottom")
+```
+
+```{r}
+#| include: false
+knitr::knit_exit()
+```
+
+# Legacy gates and exports
+
+These earlier examples are retained for reference. Their gate registration is disabled in the source, so the downstream count and MFI exports depend on an incomplete gating set.
+
+> Gate for Red Negative Population
+This is the live population with red fluorescence below 10^2.2
+
+```{r}
+#| eval: false
+#| fig-width: 4
+#| fig-height: 4
+scPars <- ggcyto_par_set(limits = list(x = c(0,1e6), y = c(0,1e6)))
+ex <- Subset(dat.f1g, singlet.gate)
+polygon <- matrix(c(0, 10^5, 10^5, 0,
+                    10^2.2, 10^2.2, 0, 0), ncol = 2)
+colnames(polygon) <- c("BL1.H", "BL3.H")
+live.gate <- polygonGate(filterId = "live", boundaries = polygon)
+ggcyto(ex, aes(x = BL1.H, y = BL3.H)) + geom_hex(bins = 128) + geom_gate(live.gate) + geom_stats() + scPars + scale_x_logicle() + scale_y_logicle() + facet_grid (Treatment ~ Dye)
+```
+Add this gate to the gatingSet
+
+```{r}
+#| eval: false
+gs_pop_add(gs, live.gate, parent = "singlet", name = "live")
+recompute(gs)
+```
+
+> Gate for Red Positive Intermediates
+This is the intermediate population on the right side
+
+```{r}
+#| eval: false
+#| fig-width: 4
+#| fig-height: 4
+scPars <- ggcyto_par_set(limits = list(x = c(0,1e6), y = c(0,1e6)))
+ex <- Subset(dat.f1g[[10]], singlet.gate)
+polygon <- matrix(c(10^5, 10^3,10^5,
+                    10^2.2, 10^2.2, 10^4), ncol = 2)
+colnames(polygon) <- c("BL1.H", "BL3.H")
+inter.gate <- polygonGate(filterId = "inter", boundaries = polygon)
+ggcyto(ex, aes(x = BL1.H, y = BL3.H)) + geom_hex(bins = 128) + geom_gate(inter.gate) + geom_stats() + scPars + scale_x_logicle() + scale_y_logicle() 
+```
+Add this gate to the gatingSet
+
+```{r}
+#| eval: false
+gs_pop_add(gs, inter.gate, parent = "singlet", name = "inter")
+recompute(gs)
+```
+
+> Gate for Red Positive Dead
+This is the dead population on the right side
+
+```{r}
+#| eval: false
+#| fig-width: 4
+#| fig-height: 4
+scPars <- ggcyto_par_set(limits = list(x = c(0,1e6), y = c(0,1e6)))
+ex <- Subset(dat.f1g[[20]], singlet.gate)
+polygon <- matrix(c(10^3, 10^2.5,10^3, 10^5,
+                    10^4.5, 10^2.2, 10^2.2, 10^4), ncol = 2)
+colnames(polygon) <- c("BL1.H", "BL3.H")
+dead.gate <- polygonGate(filterId = "dead", boundaries = polygon)
+ggcyto(ex, aes(x = BL1.H, y = BL3.H)) + geom_hex(bins = 128) + geom_gate(dead.gate) + geom_stats() + scPars + scale_x_logicle() + scale_y_logicle() 
+```
+Add this gate to the gatingSet
+
+```{r}
+#| eval: false
+gs_pop_add(gs, dead.gate, parent = "singlet", name = "dead")
+recompute(gs)
+```
+
+> Gate for Dead Population - PI only
+RP population is defined by having red fluorescence value above 10^2.15.
+
+```{r}
+#| eval: false
+#| fig-width: 4
+#| fig-height: 4
+scPars <- ggcyto_par_set(limits = list(x = c(0,1e6), y = c(0,1e6)))
+ex <- Subset(dat.f1g[[14]], singlet.gate)
+polygon <- matrix(c(0, 10^3.6, 10^3.6, 0,
+                    10^2.15, 10^2.15, 1e6, 1e6), ncol = 2)
+colnames(polygon) <- c("BL1.H", "BL3.H")
+PIdead.gate <- polygonGate(filterId = "PIdead", boundaries = polygon)
+ggcyto(ex, aes(x = BL1.H, y = BL3.H)) + geom_hex(bins = 128) + geom_gate(PIdead.gate) + geom_stats() + scPars + scale_x_logicle() + scale_y_logicle() 
+```
+Add this gate to the gatingSet
+
+```{r}
+#| eval: false
+gs_pop_add(gs, PIdead.gate, parent = "singlet", name = "PIDead")
+recompute(gs)
+```
+
+>Exported gated event counts
+
+```{r}
+#| eval: false
+gated_stats_f1g <- gs_pop_get_stats(gs) %>% 
+  as_tibble() %>% 
+  mutate(pop = gsub(".*/", "", pop), pop = gsub("-outlier", "cells", pop)) %>% 
+  pivot_wider(names_from = pop, names_prefix = "n_", values_from = count)
+gated_stats_f1g$percent_Dead <- gated_stats_f1g$n_dead / gated_stats_f1g$n_singlet
+gated_stats_f1g$percent_Live <- gated_stats_f1g$n_live / gated_stats_f1g$n_singlet
+gated_stats_f1g$percent_inter <- gated_stats_f1g$n_inter / gated_stats_f1g$n_singlet
+gated_stats_f1g$FGS <- 1*gated_stats_f1g$percent_Live + 0.5*gated_stats_f1g$percent_inter - gated_stats_f1g$percent_Dead
+gated_data <- cbind(pData(dat.f1g), gated_stats_f1g) %>% 
+    as.tibble() %>% relocate(name, .after = last_col())
+write_tsv(gated_data, file = "../input/20240303-Sc-PI-Both-Distinguishing-Power-gated-ht.tsv")
+print(gated_data)
+```
+# Extract MFI of intermediate population green channel
+>MFI are extracted and wrote into tsv. The tsv is stored in the input folder.
+
+```{r}
+#| eval: false
+interpop <- Subset(dat.f1g, inter.gate)
+library(PTXQC) # Provides each_col() for this legacy example
+tmp <- fsApply(interpop, each_col, median)
+combined_data <- cbind(gated_data, tmp) %>%
+    as.tibble() %>% relocate(name, .after = last_col())
+
+#write_tsv(combined_data, file = "../input/20240124_four_variable_matrix.tsv")
+print(combined_data)
+```
+
+
+# Output Graph Production
+>Several output graphs are produced, and are stored in the Output folder.
+
+```{r}
+#| fig-width: 8
+#| fig-height: 8
+p2 <- gated_data %>%
+  dplyr::filter(str_pad(Date, 6, pad = "0") == "022624") %>%
+  ggplot(aes(x = BL1.H, y = BL3.H)) +
+  geom_hex(bins = 80, aes(fill = ..ncount..)) + 
+  facet_wrap(~ H2O2_conc, nrow = 2, labeller = as_labeller(c("0" = "0 mM", "0.6" = "0.6 mM", "6" = "6 mM", "1000" = "1000 mM"))) + 
+  theme_minimal()
+p2 + scale_x_logicle(breaks = c(100, 1000, 10000, 100000)) + scale_y_logicle(breaks = c(100, 1000, 10000, 10000, 100000)) +
+  xlab("FungaLight Green Fluorescence") + ylab("FungaLight Red Fluorescence")  +
+  panel_border(color = "black", size = 2) +
+  theme(axis.line = element_blank(),
+        strip.background = element_blank(),
+        axis.text.x = element_text(size = 25, face = "bold", color = "black"),  # Adjust size and face (bold)
+        axis.text.y = element_text(size = 25, face = "bold", color = "black"),
+        axis.title.x = element_text(size = 25, face = "bold"),
+        axis.title.y = element_text(size = 25, face = "bold")
+        )+ 
+  theme(strip.text = element_text(size = 25, face = "bold")) 
+ggsave("../output/20240430-Sc-log-Raw-Flow-Plot.png")
+```
+
+```{r}
+combined_data <- read_tsv("../input/20240303-Sc-PI-Both-Distinguishing-Power-CFU-ht.tsv") %>% 
+  dplyr::filter(sample %in% sampleNames(dat_both), Dye == "Both") %>%
+  mutate(Treatment = factor(Treatment, levels = c(0, "5C", 0.6, 6, 1000)))
+
+p2 <- combined_data %>% 
+  dplyr::filter(Dye == "Both") %>% 
+   dplyr::filter(!(Treatment %in% c("5C", "0")))  %>%
+  ggplot(aes(x = Treatment, y = CFU_Survival))  + 
+  geom_bar(stat = "summary", fun = "mean", fill = "lightpink", alpha = 0.7) +
+  geom_point(size = 3, position = position_jitter(0.2)) + 
+   scale_y_continuous(labels = scales::percent_format()) +
+  labs(x = bquote(H[2]*O[2]~(mM)), y = "% Viable") +
+  ggtitle("CFU") +  
+  theme_cowplot(font_size = 16) 
+  theme(plot.title = element_text(hjust = 15)) 
+
+p3 <- combined_data %>% 
+  dplyr::filter(Dye == "Both") %>% 
+   dplyr::filter(!(Treatment %in% c("5C", "0")))  %>%
+  ggplot(aes(x = Treatment, y = percent_Live))  + 
+  geom_bar(stat = "summary", fun = "mean", fill = "lightpink", alpha = 0.7) +
+  geom_point(size = 3, position = position_jitter(0.2)) + 
+  labs(x = bquote(H[2]*O[2]~(mM)), y = "% Live Population") +
+  ggtitle("FungaLight") +  
+  theme(plot.title = element_text(hjust = 15)) +
+  theme_cowplot(font_size = 16) 
+
+combined_plot <- plot_grid(p2, p3, nrow = 1, align = 'hv')
+
+print(combined_plot)
+ggsave("../output/20240427-Sc-Log-Gated.png")
+```
+
+
+# Archived CFU comparisons and statistical tests
+
+The June 19 method-level table is missing from the repository. These examples require a table with `Method`, `Treatment`, and `Survival`. The available March tables have one row per stain and sample and use `CFU_Survival` and gate-derived columns. The code below is retained for reference, including the original one-way ANOVAs and Tukey comparisons by method.
+
+```{r}
+#| eval: false
+combined_data1 <- read_tsv("../input/20240619-Sc-PI-Both-Distinguishing-Power-CFU-ht.tsv")
+print(combined_data1)
+```
+
+
+```{r}
+#| eval: false
+p1 <- combined_data1 %>% 
+  dplyr::mutate(Treatment = as.character(Treatment)) %>%
+  mutate(Treatment = factor(Treatment, levels = c(0, 0.6, 6, 1000))) %>%
+  dplyr::filter(!(Treatment %in% c("0"))) %>%
+  ggplot(aes(x = Treatment, y = Survival)) + 
+  geom_bar(stat = "summary", fun = "mean", fill = "lightpink", alpha = 0.7) +
+  geom_point(size = 3, position = position_jitter(0.2)) + 
+  scale_y_continuous(labels = scales::percent_format()) +
+  labs(x = bquote(H[2]*O[2]~(mM)), y = "% Live") +
+  theme_cowplot(font_size = 20) +
+  facet_wrap(~ Method)
+
+p1
+
+ggsave("../output/20240619-Sc-Log-Gated.png", width = 7, height = 4)
+```
+
+Statistical Test
+
+```{r}
+#| eval: false
+# Filter the data
+filtered_data <- combined_data1 %>% dplyr::filter(Method %in% c("CFU"))  %>%  mutate(Treatment = as.factor(Treatment))
+
+# Fit the linear model
+result <- aov(Survival ~ Treatment, data = filtered_data)
+
+
+# Perform ANOVA
+anova_result <- summary(result)
+
+# Perform Tukey's HSD test
+tukey_result <- TukeyHSD(result)
+
+# Print the ANOVA result
+print(anova_result)
+
+# Print the Tukey's HSD test result
+print(tukey_result)
+
+```
+
+```{r}
+#| eval: false
+# Filter the data
+filtered_data <- combined_data1 %>% dplyr::filter(Method %in% c("FungaLight"))  %>%  mutate(Treatment = as.factor(Treatment))
+
+# Fit the linear model
+result <- aov(Survival ~ Treatment, data = filtered_data)
+
+
+# Perform ANOVA
+anova_result <- summary(result)
+
+# Perform Tukey's HSD test
+tukey_result <- TukeyHSD(result)
+
+# Print the ANOVA result
+print(anova_result)
+
+# Print the Tukey's HSD test result
+print(tukey_result)
+
+```
+```{r}
+#| eval: false
+# Filter the data
+filtered_data <- combined_data1 %>% dplyr::filter(Method %in% c("PI"))  %>%  mutate(Treatment = as.factor(Treatment))
+
+# Fit the linear model
+result <- aov(Survival ~ Treatment, data = filtered_data)
+
+
+# Perform ANOVA
+anova_result <- summary(result)
+
+# Perform Tukey's HSD test
+tukey_result <- TukeyHSD(result)
+
+# Print the ANOVA result
+print(anova_result)
+
+# Print the Tukey's HSD test result
+print(tukey_result)
+
+```

@@ -1,0 +1,518 @@
+---
+title: "Cell size normalization of SYTO 9/PI fluorescence in three yeast species"
+author:
+  - Bin He
+  - Jinye Liang
+date: 2026-12-15
+date-modified: last-modified
+format:
+  html:
+    code-fold: true
+    embed-resources: true
+    df-print: kable
+---
+
+# Data and singlet gating
+
+This analysis asks how FSC.H, a proxy for cell size, varies with peroxide dose and how scaling fluorescence by FSC.H affects the fractions classified as live and damaged. The 20260912 *C. glabrata* Quarto notebook, the 20250316 *C. albicans* R Markdown notebook, and the 20261214 *S. cerevisiae* Quarto notebook supply the FCS import and sample selection. Each species contributes three experimental dates and four doses. The intermediate gate defines the damaged population.
+
+```{r}
+#| label: setup
+#| message: false
+library(tidyverse)
+library(flowCore)
+library(flowWorkspace)
+library(ggcyto)
+library(ggridges)
+library(patchwork)
+```
+
+```{r}
+#| label: figure-themes
+old <- theme_set(theme_bw(base_size = 14) + theme(strip.background = element_blank()))
+```
+
+```{r}
+#| label: data import settings
+cg_dir <- "../../20-Validate-FGL-flow/21 CFU FGL-flow correlate"
+extended_dir <- "../../30-Extend-across-species-stress/31-apply-to-two-species-H2O2"
+source("../../00-Shared/01-script/20250206-FGL-flow-gate-specification.R",
+       local = TRUE)
+
+species_order <- c("C. glabrata", "S. cerevisiae", "C. albicans")
+dose_levels <- list(
+  "C. glabrata" = c(0, 10, 100, 1000),
+  "S. cerevisiae" = c(0, 0.6, 6, 1000),
+  "C. albicans" = c(0, 0.6, 6, 1000)
+)
+
+read_dual_stained <- function(path, separator, name_fields) {
+  dat0 <- read.flowSet(path = path, pattern = "[.]fcs$",
+                       transformation = FALSE, emptyValue = FALSE,
+                       alter.names = TRUE, column.pattern = ".H|FSC|SSC")
+  fields <- str_split(sampleNames(dat0), separator, simplify = TRUE)[, name_fields]
+  samples <- data.frame(Date = fields[, 1], H2O2_conc = fields[, 2],
+                        Dye = fields[, 3], row.names = sampleNames(dat0))
+  pData(dat0) <- samples
+  keep <- samples$Dye == "b.fcs" & samples$H2O2_conc != "5C"
+  dat0[keep]
+}
+```
+
+```{r}
+#| label: import-fcs
+dat_cg <- read_dual_stained(
+  file.path(cg_dir, "input", "20240214-17 Log H2O2 correlation Cg"),
+  "[ _]+", c(1, 6, 7)
+)
+dat_sc <- read_dual_stained(
+  "../input/20240225-28_Log_Correlation_Sc_FGL", "[ _]+", c(1, 7, 8)
+)
+dat_ca <- read_dual_stained(
+  file.path(extended_dir, "input", "20240318-23-h2o2-log-Ca-FGL"),
+  "_", c(1, 5, 6)
+)
+```
+
+```{r}
+#| label: extract-singlets
+extract_singlets <- function(dat) {
+  gs <- GatingSet(dat)
+  gs_pop_add(gs, outlier.gate, parent = "root")
+  gs_pop_add(gs, singlet.gate, parent = "-outlier", name = "singlet")
+  recompute(gs)
+
+  gs_pop_get_data(gs, "singlet") %>%
+    ggplot2::fortify() %>%
+    as_tibble() %>%
+    mutate(
+      Date = as.Date(str_pad(Date, 6, pad = "0"), format = "%m%d%y"),
+      H2O2_conc = as.numeric(H2O2_conc),
+      Dye = "SYTO 9/PI", FSC.H, BL1.H, BL3.H,
+      .keep = "none"
+    )
+}
+
+gated_data <- bind_rows(
+  "C. glabrata" = extract_singlets(dat_cg),
+  "S. cerevisiae" = extract_singlets(dat_sc),
+  "C. albicans" = extract_singlets(dat_ca),
+  .id = "Species"
+) %>%
+  mutate(Species = factor(Species, levels = species_order)) %>%
+  group_by(Species) %>%
+  mutate(Replicate = factor(dense_rank(Date), levels = 1:3,
+                            labels = paste("Rep.", 1:3))) %>%
+  ungroup()
+```
+
+# Figure S6. FSC.H distributions by peroxide dose
+
+Each column uses the dose series tested for that species. Rows retain the three experimental dates in chronological order within each species. FSC.H is displayed in units of 10,000 instrument units.
+
+```{r}
+#| label: fig-s6
+#| fig-cap: "FSC.H distributions of dual-stained singlets across peroxide doses. Each row within a species is one biological replicate."
+#| fig-width: 9
+#| fig-height: 6.2
+ridge_panel <- function(species) {
+  gated_data %>%
+    dplyr::filter(Species == species) %>%
+    mutate(Dose = factor(H2O2_conc, levels = dose_levels[[species]])) %>%
+    ggplot(aes(FSC.H / 10000, Dose)) +
+    geom_density_ridges(scale = 2, fill = "forestgreen", alpha = 0.65,
+                        colour = "gray20", linewidth = 0.3) +
+    facet_grid(Replicate ~ .) +
+    scale_x_continuous(breaks = seq(25, 100, 25)) +
+    scale_y_discrete(expand = expansion(add = c(0.5, 2.3))) +
+    coord_cartesian(xlim = c(12, 100)) +
+    labs(title = species, x = expression("FSC.H (x" * 10^4 * ")"),
+         y = expression(H[2]*O[2]~(mM))) +
+    #theme_bw(base_size = 11) +
+    theme(plot.title = element_text(face = "italic", hjust = 0.5),
+          panel.grid.minor = element_blank())
+}
+
+fig_s6 <- wrap_plots(map(species_order, ridge_panel), nrow = 1) +
+  plot_layout(axis_titles = "collect")
+fig_s6
+```
+
+```{r}
+ggsave(fig_s6, 
+       filename = "../output/20261216-3sps-FSC-by-dose.png", 
+       width = 8, height = 6)
+```
+
+# Normalize fluorescence by FSC.H
+
+Both channels use exponent 1.2. Within each species, the reference FSC.H is the median of the three mock-sample medians. Each singlet's linear fluorescence is multiplied by `(mock_FSC.H / FSC.H)^1.2` in both channels. All doses within a species use the same reference.
+
+```{r}
+#| label: normalize-fluorescence
+mock_reference <- gated_data %>%
+  dplyr::filter(H2O2_conc == 0) %>%
+  group_by(Species, Date) %>%
+  summarise(mock_median = median(FSC.H), .groups = "drop") %>%
+  group_by(Species) %>%
+  summarise(mock_FSC.H = median(mock_median), .groups = "drop")
+
+norm_data <- gated_data %>%
+  left_join(mock_reference, by = "Species") %>%
+  mutate(
+    size_factor = (mock_FSC.H / FSC.H)^1.2,
+    green_norm = BL1.H * size_factor,
+    red_norm = BL3.H * size_factor
+  )
+
+mock_reference
+```
+
+As a diagnostic, the log–log slopes show how fluorescence scales with FSC.H within each date and dose. Fits use positive FSC.H and fluorescence values. The dashed line marks the applied exponent.
+
+```{r}
+#| label: plot-scaling-slopes
+#| fig-width: 7
+#| fig-height: 5
+fsc_slopes <- gated_data %>%
+  pivot_longer(c(BL1.H, BL3.H), names_to = "Channel", values_to = "signal") %>%
+  dplyr::filter(FSC.H > 0, signal > 0) %>%
+  group_by(Species, Date, Replicate, Channel, H2O2_conc) %>%
+  summarise(slope = coef(lm(log10(signal) ~ log10(FSC.H)))[[2]],
+            .groups = "drop") %>%
+  mutate(Channel = recode(Channel, BL1.H = "Green", BL3.H = "Red"))
+
+ggplot(fsc_slopes, aes(factor(H2O2_conc), slope, shape = Replicate)) +
+  geom_hline(yintercept = 1.2, linetype = "dashed", colour = "gray45") +
+  geom_point(aes(color = Replicate), 
+             position = position_dodge(width = 0.45), size = 2) +
+  scale_color_manual(values = c("#0072B2", "#D55E00", "#009E73")) +
+  facet_grid(Channel ~ Species, scales = "free_x") +
+  labs(x = expression(H[2]*O[2]~(mM)), y = "Estimated log–log slope") +
+  #theme_bw() +
+  theme(
+    legend.position = "bottom", 
+    strip.text.x = element_text(size = rel(1.1), face = 3),
+    strip.text.y = element_text(size = rel(1.1))
+  )
+```
+
+# Assign live and damaged gates
+
+Each species uses its H₂O₂ gates from the shared specification. The same vertices are applied to raw and normalized fluorescence on the linear scale. Changes therefore measure sensitivity to fluorescence normalization under fixed gate definitions. Percentages use the same singlet denominator before and after normalization.
+
+```{r}
+#| label: apply-fluorescence-gates
+raw_gates <- list(
+  "C. glabrata" = list(Live = live.gate, Damaged = inter.gate),
+  "S. cerevisiae" = list(Live = live.gate.sc, Damaged = inter.gate.sc),
+  "C. albicans" = list(Live = live.gate.ca, Damaged = inter.gate.ca)
+)
+normalized_gates <- raw_gates
+
+classify_singlets <- function(events, raw, normalized) {
+  raw_frame <- flowFrame(cbind(BL1.H = events$BL1.H, BL3.H = events$BL3.H))
+  norm_frame <- flowFrame(cbind(BL1.H = events$green_norm, BL3.H = events$red_norm))
+  mutate(events,
+         live_raw = raw_frame %in% raw$Live,
+         damaged_raw = raw_frame %in% raw$Damaged,
+         live_norm = norm_frame %in% normalized$Live,
+         damaged_norm = norm_frame %in% normalized$Damaged)
+}
+
+gate_events <- bind_rows(map(species_order, function(species) {
+  events <- dplyr::filter(norm_data, Species == species)
+  classify_singlets(events, raw_gates[[species]], normalized_gates[[species]])
+}))
+
+# The residual represents dead singlets only when the two gates are disjoint.
+stopifnot(!any(gate_events$live_raw & gate_events$damaged_raw),
+          !any(gate_events$live_norm & gate_events$damaged_norm))
+
+gate_counts <- gate_events %>%
+  group_by(Species, Date, Replicate, H2O2_conc) %>%
+  summarise(
+    singlet = n(),
+    across(c(live_raw, damaged_raw, live_norm, damaged_norm), sum),
+    .groups = "drop"
+  )
+
+gate_percent <- gate_counts %>%
+  pivot_longer(c(live_raw, damaged_raw, live_norm, damaged_norm),
+               names_to = c("Population", "Version"), names_sep = "_",
+               values_to = "count") %>%
+  mutate(
+    Population = factor(Population, levels = c("live", "damaged"),
+                        labels = c("Live", "Damaged")),
+    Version = factor(Version, levels = c("raw", "norm"),
+                     labels = c("Raw", "Normalized")),
+    fraction = count / singlet
+  )
+
+dead_fraction <- gate_counts %>%
+  mutate(Species, Date, Replicate, H2O2_conc,
+         Raw = 1 - (live_raw + damaged_raw) / singlet,
+         Normalized = 1 - (live_norm + damaged_norm) / singlet,
+         .keep = "none")
+```
+
+Compare the reconstructed raw counts against the original notebooks' saved count tables. This checks the singlet denominator and both fluorescence gates for every retained sample.
+
+```{r}
+#| label: verify-raw-counts
+source_counts <- function(path) {
+  read_tsv(path, col_types = cols_only(
+    Date = col_character(), Treatment = col_character(), Dye = col_character(),
+    pop = col_character(), count = col_integer()
+  )) %>%
+    dplyr::filter(Dye == "Both", Treatment != "5C",
+                  pop %in% c("singlet", "live", "intermediate")) %>%
+    mutate(Date = as.Date(Date, format = "%m%d%y"),
+           H2O2_conc = as.numeric(Treatment),
+           pop = recode(pop, live = "live_raw", intermediate = "damaged_raw")) %>%
+    select(Date, H2O2_conc, pop, count)
+}
+
+reference_counts <- bind_rows(
+  "C. glabrata" = source_counts(file.path(
+    cg_dir, "output", "20260619-log-h2o2-Cg-gated-stats.tsv")),
+  "S. cerevisiae" = source_counts(file.path(
+    extended_dir, "output", "20250310-Sc-log-h2o2-gated-stats.tsv")),
+  "C. albicans" = source_counts(file.path(
+    extended_dir, "output", "20250324-Ca-log-h2o2-gated-stats.tsv")),
+  .id = "Species"
+)
+
+count_check <- gate_counts %>%
+  select(Species, Date, H2O2_conc, singlet, live_raw, damaged_raw) %>%
+  pivot_longer(c(singlet, live_raw, damaged_raw),
+               names_to = "pop", values_to = "count") %>%
+  full_join(reference_counts, by = c("Species", "Date", "H2O2_conc", "pop"),
+            suffix = c("", "_source"), relationship = "one-to-one") %>%
+  mutate(matches = !is.na(count) & !is.na(count_source) & count == count_source)
+
+count_check %>%
+  group_by(Species, pop) %>%
+  summarise(samples_checked = n(), matching_counts = sum(matches), .groups = "drop")
+```
+
+# Figure S7. Raw and normalized fluorescence in C. glabrata
+
+Figure S7 shows the February 14, 2024 *C. glabrata* sample (replicate 1). Call `plot_s7(species, replicate)` to plot any species and replicate. Replicates are numbered by experimental date within each species. Both gate labels use percentages of all singlets in the panel. Panels share the logicle fluorescence axes and the event-count scale. The gate outlines connect the transformed vertices of the linear-scale gates.
+
+```{r}
+#| label: fig-s7
+#| fig-cap: "Raw and FSC.H-normalized fluorescence for the same C. glabrata singlets at four peroxide doses. Outlined polygons and labels identify the live and damaged fractions."
+#| fig-width: 5
+#| fig-height: 8
+gate_outline <- function(gate) {
+  vertices <- gate@boundaries
+  closed <- rbind(vertices, vertices[1, , drop = FALSE])
+
+  tibble(
+    green = closed[, "BL1.H"],
+    red = closed[, "BL3.H"]
+  )
+}
+
+density_panel <- function(species, replicate) {
+  species <- match.arg(species, species_order)
+  if (length(replicate) != 1L || !is.numeric(replicate) || !replicate %in% 1:3) {
+    stop("Choose a replicate number from 1 to 3.")
+  }
+
+  replicate_label <- paste("Rep.", replicate)
+  version_levels <- c("Raw", "Normalized")
+  population_colors <- c(Live = "#005A88", Damaged = "#A33614")
+  events <- gate_events %>%
+    dplyr::filter(Species == species, Replicate == replicate_label)
+
+  hex_data <- bind_rows(
+    Raw = select(events, H2O2_conc, green = BL1.H, red = BL3.H),
+    Normalized = select(events, H2O2_conc, green = green_norm, red = red_norm),
+    .id = "Version"
+  ) %>%
+    mutate(Version = factor(Version, levels = version_levels))
+
+  outlines <- bind_rows(
+    Raw = imap_dfr(raw_gates[[species]],
+                   ~ mutate(gate_outline(.x), Population = .y)),
+    Normalized = imap_dfr(normalized_gates[[species]],
+                          ~ mutate(gate_outline(.x), Population = .y)),
+    .id = "Version"
+  ) %>%
+    mutate(Version = factor(Version, levels = version_levels))
+
+  gate_labels <- gate_percent %>%
+    dplyr::filter(Species == species, Replicate == replicate_label) %>%
+    mutate(label = paste(Population, scales::percent(fraction, accuracy = 0.1)),
+           label_x = min(hex_data$green, 0),
+           label_y = if_else(Population == "Live", 1e5, 3e4))
+
+  ggplot(hex_data, aes(green, red)) +
+    geom_hex(bins = 80) +
+    geom_path(data = outlines, aes(group = Population), colour = "white",
+              linewidth = 1.15) +
+    geom_path(data = outlines, aes(colour = Population), linewidth = 0.65) +
+    geom_text(data = gate_labels,
+               aes(x = label_x, y = label_y, label = label, colour = Population),
+               hjust = -0.06, size = 3,
+               linewidth = 0, show.legend = FALSE) +
+    scale_colour_manual(values = population_colors, guide = "none") +
+    scale_fill_gradientn(
+      colours = rev(RColorBrewer::brewer.pal(11, "Spectral")),
+      trans = "sqrt",
+      guide = "none"
+    ) +
+    scale_x_logicle(breaks = 10^(2:5)) +
+    scale_y_logicle(breaks = 10^(2:5)) +
+    facet_grid(H2O2_conc ~ Version,
+               labeller = labeller(H2O2_conc = function(x) paste(x, "mM"))) +
+    labs(x = "Green (Ex 488 nm / Em 530±30 nm)", y = "Red (Ex 488 nm / Em 600 nm LP)",
+         title = species) +
+    theme_minimal(base_size = 14) +
+    theme(plot.title = element_text(face = "italic", hjust = 0.5)) +
+    cowplot::panel_border(colour = "gray20")
+}
+```
+
+```{r}
+#| label: fig-s7-plot
+#| fig-width: 7.5
+#| fig-height: 7
+fig_s7a <- density_panel("C. glabrata", 1) 
+fig_s7b <- density_panel("S. cerevisiae", 2)
+fig_s7 <- wrap_plots(fig_s7a, fig_s7b, ncol = 2) +
+  plot_layout(axis_titles = "collect")
+fig_s7
+```
+```{r}
+ggsave(fig_s7, 
+       filename = "../output/20261216-Sc-Cg-raw-vs-normalized-2d-density.png", 
+       width = 7.5, height = 7)
+```
+
+# Figure S8. Replicate variability and dose comparisons
+
+For each species, dose, and population, the table shows the sample SD across the three experimental dates before and after normalization. SDs are in percentage points.
+
+```{r}
+#| label: replicate-sd
+replicate_sd <- gate_percent %>%
+  group_by(Species, Population, H2O2_conc, Version) %>%
+  summarise(sd_pp = sd(100 * fraction), .groups = "drop") %>%
+  pivot_wider(names_from = Version, values_from = sd_pp) %>%
+  select(Species, Population, H2O2_conc, Raw, Normalized) %>%
+  arrange(Species, Population, H2O2_conc)
+
+replicate_sd %>%
+  knitr::kable(digits = 3,
+               col.names = c("Species", "Population", "Dose (mM)",
+                             "Raw SD (pp)", "Normalized SD (pp)"))
+```
+
+Following the original *C. glabrata* analysis, a one-way ANOVA with dose as a factor feeds Tukey's HSD for all six dose contrasts within each species, population, and version. Each point is one experimental date. In the strips below the panels, each line starts at the lower dose and each dot marks a comparison with a higher dose.
+
+```{r}
+#| label: tukey-dose-tests
+dose_tests <- gate_percent %>%
+  mutate(Dose = factor(H2O2_conc)) %>%
+  group_by(Species, Population, Version) %>%
+  group_modify(function(data, key) {
+    fit <- aov(fraction ~ Dose, data = data)
+    TukeyHSD(fit, "Dose")$Dose %>%
+      as.data.frame() %>%
+      rownames_to_column("contrast")
+  }) %>%
+  ungroup() %>%
+  rename(p_tukey = `p adj`) %>%
+  separate_wider_delim(contrast, "-", names = c("higher_dose", "lower_dose")) %>%
+  mutate(across(c(lower_dose, higher_dose), as.numeric))
+```
+
+```{r}
+#| label: fig-s8
+#| fig-cap: "Raw and normalized live and damaged percentages. Comparison strips show Tukey HSD dose tests for each species, population, and version. Filled dots mark adjusted p < 0.05."
+#| fig-width: 10.8
+#| fig-height: 8.4
+version_colors <- c(Raw = "#333333", Normalized = "#B77300")
+
+comparison_panel <- function(species, population) {
+  doses <- dose_levels[[species]]
+  dose_axis <- scale_x_continuous(
+    breaks = seq_along(doses), labels = doses,
+    limits = c(0.65, length(doses) + 0.35), expand = expansion(mult = 0)
+  )
+  points <- gate_percent %>%
+    dplyr::filter(Species == species, Population == population) %>%
+    mutate(dose_index = match(H2O2_conc, doses),
+           position = dose_index + if_else(Version == "Raw", -0.15, 0.15))
+  tests <- dose_tests %>%
+    dplyr::filter(Species == species, Population == population) %>%
+    mutate(
+      start = match(lower_dose, doses),
+      end = match(higher_dose, doses),
+      row = start + if_else(Version == "Raw", 0L, length(doses)),
+      dot_fill = if_else(p_tukey < 0.05, version_colors[as.character(Version)], "white")
+    )
+  lines <- tests %>%
+    group_by(Version, start, row) %>%
+    summarise(end = max(end), .groups = "drop")
+
+  estimates <- ggplot(points, aes(position, fraction)) +
+    geom_point(aes(colour = Version, shape = Replicate), size = 2.4) +
+    dose_axis +
+    scale_y_continuous(breaks = seq(0, 1, 0.25), labels = scales::label_percent(),
+                       limits = c(0, 1)) +
+    scale_colour_manual(values = version_colors,
+                        guide = guide_legend(override.aes = list(shape = 1))) +
+    scale_shape_manual(values = c(1, 2, 0)) +
+    labs(title = if (population == "Live") species,
+         x = expression(H[2]*O[2]~(mM)), y = paste0("% ", tolower(population)),
+         colour = NULL) +
+    theme_bw(base_size = 14) +
+    theme(
+      plot.title = element_text(face = "italic", hjust = 0.5),
+      line = element_line(linewidth = 1.2),
+      panel.border = element_rect(fill = NA, color = "gray30", linewidth = 1.2),
+      panel.grid.major = element_line(linewidth = 0.5, colour = "gray80"),
+      panel.grid.minor = element_blank()
+    )
+
+  strip <- ggplot(tests, aes(y = row, colour = Version)) +
+    geom_segment(data = lines, aes(x = start, xend = end, yend = row)) +
+    geom_point(aes(x = end, fill = dot_fill), shape = 21, size = 1.8) +
+    dose_axis +
+    scale_y_reverse(expand = expansion(add = 0.45)) +
+    scale_colour_manual(values = version_colors, guide = "none") +
+    # A white fill masks the line behind a nonsignificant dot.
+    scale_fill_identity() +
+    theme_void() +
+    theme(plot.margin = margin(0, 5.5, 5.5, 5.5))
+
+  # Reserve physical space for the six rows of comparison dots.
+  estimates / strip + plot_layout(heights = grid::unit(c(1, 0.95), c("null", "in")))
+}
+
+fig_s8 <- (wrap_plots(
+  c(map(species_order, comparison_panel, population = "Live"),
+    map(species_order, comparison_panel, population = "Damaged")),
+  ncol = length(species_order)
+) +
+  plot_layout(guides = "collect") +
+  plot_annotation(caption = "Tukey HSD: filled = significant (adjusted p < 0.05), open = nonsignificant")) &
+  theme(legend.position = "bottom")
+fig_s8
+```
+
+```{r}
+#| label: export-figures
+#| include: false
+#ggsave("../output/Fig-S6-FSCH-by-dose.pdf", fig_s6, width = 9, height = 6.2)
+#ggsave("../output/Fig-S7-Cglabrata-raw-vs-normalized.pdf", fig_s7,
+#       width = 8, height = 10)
+#ggsave("../output/Fig-S8-paired-live-and-damaged.pdf", fig_s8,
+#       width = 10.8, height = 8.4)
+ggsave("../output/20261216-stat-test-before-and-after-normalize.png",
+       fig_s8, width = 10, height = 8.6)
+```
